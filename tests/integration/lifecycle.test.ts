@@ -2,12 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { harness, until } from "./harness.js";
+import { guard, harness, until } from "./harness.js";
 
 test(
   "real Pi slash integration, normal editor continuity, resize, failures and controller recovery",
   { timeout: 120000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       const piPid = h.controller.state.agent!.pid,
@@ -153,7 +154,8 @@ for (const [columns, rows] of [
   test(
     `first IDE creation at ${columns}x${rows}`,
     { timeout: 40000 },
-    async () => {
+    async (t) => {
+      await guard(t, "nvim", "tmux");
       const h = await harness(columns, rows);
       try {
         const pid = h.controller.state.agent!.pid;
@@ -174,7 +176,8 @@ for (const [columns, rows] of [
 test(
   "safe shutdown retains foreign tmux jobs",
   { timeout: 40000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       await h.tmux.command(
@@ -199,8 +202,9 @@ test(
 test(
   "clean final-pane shutdown removes runtime and duplicate quit/detach is safe",
   { timeout: 30000 },
-  async () => {
+  async (t) => {
     const { stat } = await import("node:fs/promises");
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       await Promise.all([

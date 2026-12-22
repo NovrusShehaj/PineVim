@@ -1,4 +1,17 @@
+import type { TestContext } from "node:test";
 import { test } from "node:test";
+/**
+ * A few unit tests exercise POSIX-only mechanics: symlink creation (needs
+ * developer mode on Windows), executable permission bits, and /bin/sh stubs
+ * for terminfo. They are skipped with an explicit reason elsewhere so the
+ * suite reports environmental limits instead of failures.
+ */
+const POSIX = process.platform === "linux" || process.platform === "darwin";
+
+function guardPosix(t: TestContext, what: string): void {
+  if (!POSIX)
+    t.skip(what + " requires POSIX (permission bits / symlinks / sh)");
+}
 import assert from "node:assert/strict";
 import {
   realpath,
@@ -216,7 +229,8 @@ test("fixed helper shell quoting and enum boundary", () => {
   );
   assert.ok(tmuxConfig("F12", "tmux-256color").includes("unbind -a -T prefix"));
 });
-test("canonical workspace, exclusive locks, atomic private metadata and symlink rejection", async () => {
+test("canonical workspace, exclusive locks, atomic private metadata and symlink rejection", async (t) => {
+  guardPosix(t, "symlink/lock tests");
   const root = await realpath(await mkdtemp(join(tmpdir(), "pv-unit-")));
   try {
     const real = join(root, "workspace");
@@ -265,7 +279,8 @@ test("recovery rejects foreign workspace and malformed identities", () => {
   );
 });
 
-test("diagnostic log refuses symlinks and rotates private allowlisted records", async () => {
+test("diagnostic log refuses symlinks and rotates private allowlisted records", async (t) => {
+  guardPosix(t, "log symlink tests");
   const { Logger } = await import("../../src/diagnostics.js");
   const { stat } = await import("node:fs/promises");
   const root = await realpath(await mkdtemp(join(tmpdir(), "pv-log-")));
@@ -369,7 +384,8 @@ test("prototype command names return usage, never inherited functions", () => {
       assert.throws(() => parseCommand(command, name), /Use \/ide/);
 });
 
-test("terminfo selects screen fallback and reports when neither entry exists", async () => {
+test("terminfo selects screen fallback and reports when neither entry exists", async (t) => {
+  guardPosix(t, "terminfo stub tests");
   const { execFileSync } = await import("node:child_process");
   const root = await realpath(await mkdtemp(join(tmpdir(), "pv-terminfo-")));
   const module = new URL("../../src/adapters/tmux/config.js", import.meta.url)
