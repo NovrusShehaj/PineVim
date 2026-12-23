@@ -13,10 +13,13 @@ export async function piExecutable(
   const resolved = await executable(path);
   let dir = dirname(await realpath(resolved));
   for (let i = 0; i < 6; i++) {
+    let packagePath: string | null = null;
     try {
-      const p = JSON.parse(
-        await readFile(join(dir, "package.json"), "utf8"),
-      ) as { name?: string; version?: string };
+      packagePath = join(dir, "package.json");
+      const p = JSON.parse(await readFile(packagePath, "utf8")) as {
+        name?: string;
+        version?: string;
+      };
       if (p.name === "@earendil-works/pi-coding-agent") {
         if (p.version !== SUPPORTED_PI)
           throw new PineError(
@@ -26,7 +29,14 @@ export async function piExecutable(
         return { path: resolved, version: p.version };
       }
     } catch (e) {
+      // A declared Pi package that cannot be verified must never be passed
+      // through as if it were compatible. Only "not here yet" keeps walking.
       if (e instanceof PineError) throw e;
+      if (packagePath)
+        throw new PineError(
+          "COMPATIBILITY",
+          "The declared Pi package metadata is unreadable or malformed. Install or select a valid @earendil-works/pi-coding-agent CLI.",
+        );
     }
     dir = dirname(dir);
   }

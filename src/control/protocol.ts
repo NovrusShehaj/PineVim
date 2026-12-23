@@ -153,22 +153,40 @@ export function parseRecord(line: string): RecordMessage {
 }
 export class Framer {
   private buffer = Buffer.alloc(0);
+  /**
+   * A record that cannot be framed is unrecoverable, so every failure path drops
+   * the accumulated buffer. Leaving it retained would re-throw on each later
+   * feed() and poison the framer permanently, even for valid records.
+   */
+  private discard(): void {
+    this.buffer = Buffer.alloc(0);
+  }
   feed(chunk: Buffer): RecordMessage[] {
     this.buffer = Buffer.concat([this.buffer, chunk]);
     const messages: RecordMessage[] = [];
     let index: number;
-    while ((index = this.buffer.indexOf(10)) >= 0) {
-      if (index > MAX_RECORD)
+    try {
+      while ((index = this.buffer.indexOf(10)) >= 0) {
+        if (index > MAX_RECORD)
+          throw new PineError("PROTOCOL", "Control record exceeds 16 KiB.");
+        const line = this.buffer.subarray(0, index).toString("utf8");
+        // Advance past this record before parsing so a malformed record does not
+        // leave its own bytes queued behind it.
+        this.buffer = this.buffer.subarray(index + 1);
+        messages.push(parseRecord(line));
+        if (messages.length > MAX_QUEUE)
+          throw new PineError("QUEUE", "Control queue full.");
+      }
+      // Bound the unterminated tail too: MAX_RECORD was only enforced once a
+      // newline arrived, so an undelimited peer could grow the buffer without limit.
+      if (this.buffer.length > MAX_RECORD)
         throw new PineError("PROTOCOL", "Control record exceeds 16 KiB.");
-      messages.push(
-        parseRecord(this.buffer.subarray(0, index).toString("utf8")),
-      );
-      this.buffer = this.buffer.subarray(index + 1);
-      if (messages.length > MAX_QUEUE)
-        throw new PineError("QUEUE", "Control queue full.");
+    } catch (error) {
+      // Any framing failure ends the stream (the peer is closed by the caller),
+      // so the original diagnostic is preserved and the buffer is still dropped.
+      this.discard();
+      throw error;
     }
-    if (this.buffer.length > MAX_RECORD)
-      throw new PineError("PROTOCOL", "Control record exceeds 16 KiB.");
     return messages;
   }
 }
