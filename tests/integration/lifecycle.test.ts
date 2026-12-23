@@ -298,7 +298,17 @@ test(
       const pane = h.controller.state.agent!.pane;
       const pid = h.controller.state.agent!.pid;
       const capture = async (): Promise<string[]> => {
-        const frame = await h.tmux.command("capture-pane", "-p", "-t", pane);
+        // -S - reads the whole scrollback. Without it the pane shows only its
+        // visible window, and the branded header's top rows scroll off once Pi
+        // draws its own UI below it, leaving the trunk line at index 0.
+        const frame = await h.tmux.command(
+          "capture-pane",
+          "-p",
+          "-S",
+          "-",
+          "-t",
+          pane,
+        );
         const first = frame.split("\n").findIndex((line) => line.trim());
         return first < 0 ? [] : frame.split("\n").slice(first);
       };
@@ -306,7 +316,14 @@ test(
       // agent pane actually rendered. Dump it so the next CI run is evidence
       // rather than another guess.
       const dumpPane = async (stage: string): Promise<string> => {
-        const frame = await h.tmux.command("capture-pane", "-p", "-t", pane);
+        const frame = await h.tmux.command(
+          "capture-pane",
+          "-p",
+          "-S",
+          "-",
+          "-t",
+          pane,
+        );
         const geom = h.controller.state.geometry;
         const panes = await h.tmux.inventory();
         const agent = panes.find((p) => p.pane === pane);
