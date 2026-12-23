@@ -83,6 +83,12 @@ export async function atomicWrite(path: string, value: unknown): Promise<void> {
   }
   await rename(temporary, path);
 }
+/**
+ * Field removed after a release: `previousMode` was persisted but never read.
+ * Metadata written by the older build is still valid, so it is dropped on read
+ * rather than rejecting a recoverable workspace. Unknown new fields still fail.
+ */
+const REMOVED_STATE_FIELDS = ["previousMode"] as const;
 export function validateMetadata(raw: unknown, workspace: string): Metadata {
   const fail = (): never => {
     throw new PineError(
@@ -91,6 +97,9 @@ export function validateMetadata(raw: unknown, workspace: string): Metadata {
     );
   };
   if (!raw || typeof raw !== "object") return fail();
+  const legacy = raw as { state?: Record<string, unknown> };
+  if (legacy.state && typeof legacy.state === "object")
+    for (const field of REMOVED_STATE_FIELDS) delete legacy.state[field];
   const keys = (value: object, allowed: string[]): boolean =>
     Object.keys(value).every((key) => allowed.includes(key));
   if (
@@ -142,7 +151,6 @@ export function validateMetadata(raw: unknown, workspace: string): Metadata {
       "lifecycle",
       "sessionId",
       "sessionFile",
-      "previousMode",
     ])
   )
     return fail();
@@ -150,7 +158,6 @@ export function validateMetadata(raw: unknown, workspace: string): Metadata {
     !s.geometry ||
     !keys(s.geometry, ["columns", "rows"]) ||
     !["running", "stopping", "detached", "stopped"].includes(s.lifecycle) ||
-    !["CHAT_ONLY", "IDE_WITH_AGENT", "IDE_FOCUS"].includes(s.previousMode) ||
     typeof s.compact !== "boolean" ||
     typeof s.bridge !== "boolean" ||
     typeof s.busy !== "boolean" ||

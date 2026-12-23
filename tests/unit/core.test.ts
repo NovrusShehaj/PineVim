@@ -303,6 +303,30 @@ test("recovery rejects foreign workspace and malformed identities", () => {
     validateMetadata({ ...m, session: ";kill-server" }, "/workspace"),
   );
 });
+test("legacy previousMode metadata still loads while unknown fields fail", () => {
+  const m = newMetadata(
+    "/workspace",
+    "/workspace",
+    "/tmp/test",
+    "a".repeat(32),
+    defaults,
+    { columns: 120, rows: 30 },
+    { pi: "0.87.1", tmux: "3.7c", node: "26" },
+  );
+  // Metadata written before previousMode was removed must remain recoverable:
+  // the field was persisted but never read, so dropping it is safe.
+  const legacy: unknown = structuredClone(m);
+  (legacy as { state: Record<string, unknown> }).state.previousMode =
+    "IDE_FOCUS";
+  assert.equal(
+    (validateMetadata(legacy, "/workspace") as typeof m).state.mode,
+    m.state.mode,
+  );
+  // A genuinely unknown field is still rejected rather than ignored.
+  const unknown: unknown = structuredClone(m);
+  (unknown as { state: Record<string, unknown> }).state.brandNew = 1;
+  assert.throws(() => validateMetadata(unknown, "/workspace"));
+});
 
 test("diagnostic log refuses symlinks and rotates private allowlisted records", async (t) => {
   guardPosix(t, "log symlink tests");

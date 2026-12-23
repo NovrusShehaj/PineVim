@@ -42,7 +42,6 @@ export interface State {
   lifecycle: "running" | "stopping" | "detached" | "stopped";
   sessionId: string | null;
   sessionFile: string | null;
-  previousMode: Mode;
 }
 export function initialState(
   geometry: Geometry,
@@ -65,7 +64,6 @@ export function initialState(
     lifecycle: "running",
     sessionId: null,
     sessionFile: null,
-    previousMode: "CHAT_ONLY",
   };
 }
 export function transition(s: State, intent: Intent): State {
@@ -125,7 +123,6 @@ export function reconcileChildren(s: State): State {
     n.focus = "agent";
   }
   if (!n.agent?.alive && n.editor?.alive) {
-    if (s.mode !== "IDE_FOCUS") n.previousMode = s.mode;
     n.mode = "IDE_FOCUS";
     n.focus = "editor";
   }
