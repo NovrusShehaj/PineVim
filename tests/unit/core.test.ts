@@ -34,7 +34,10 @@ import { validateConfig, workspacePath } from "../../src/config.js";
 import { literal, safeError } from "../../src/diagnostics.js";
 import { Framer, parseRecord, MAX_RECORD } from "../../src/control/protocol.js";
 import { parseCommand } from "../../src/adapters/pi/extension.js";
-import { commandOwnership } from "../../src/adapters/pi/compatibility.js";
+import {
+  commandOwnership,
+  SUPPORTED_PI,
+} from "../../src/adapters/pi/compatibility.js";
 import {
   shellQuote,
   helperCommand,
@@ -213,6 +216,28 @@ test("protocol validates frames, chunk splits, bounds and enums", () => {
     assert.throws(() => parseRecord(JSON.stringify(bad)));
   assert.throws(() => new Framer().feed(Buffer.alloc(MAX_RECORD + 1, 65)));
   assert.throws(() => parseRecord("{bad"));
+});
+test("a rejected record never poisons the framer for later valid records", () => {
+  const f = new Framer();
+  const bytes = Buffer.from(JSON.stringify(record) + "\n");
+  assert.equal(f.feed(bytes).length, 1);
+  // An undelimited overlong tail must be dropped, not retained and re-thrown.
+  assert.throws(() => f.feed(Buffer.alloc(MAX_RECORD + 1, 65)));
+  // Without the reset this throws forever and the valid record is lost.
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
+  // A malformed but delimited record must also leave the framer usable.
+  assert.throws(() => f.feed(Buffer.from("{bad\n")));
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
+  // A partial chunk under the limit is buffered, not rejected: it legitimately
+  // prefixes the next record. The following feed is then malformed, and the
+  // framer recovers on the record after that.
+  assert.equal(
+    f.feed(Buffer.alloc(MAX_RECORD + 1, 65).subarray(0, 40)).length,
+    0,
+  );
+  assert.throws(() => f.feed(bytes));
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
 });
 test("fixed helper shell quoting and enum boundary", () => {
   assert.equal(shellQuote("a'b"), "'a'\\''b'");
@@ -415,6 +440,49 @@ test("terminfo selects screen fallback and reports when neither entry exists", a
         }),
       /Install tmux-256color or screen-256color/,
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("the Pi version gate rejects an unsupported or unreadable declared package", async (t) => {
+  guardPosix(t, "Pi version gate tests");
+  const { piExecutable } = await import("../../src/adapters/pi/adapter.js");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pv-pi-")));
+  try {
+    // A package.json that declares Pi but is unparseable must fail loudly.
+    // Swallowing it would keep walking upward and could pass off an
+    // unrelated ancestor as a compatible Pi.
+    const broken = join(root, "broken", "node_modules", ".bin");
+    await mkdir(broken, { recursive: true });
+    await writeFile(join(root, "broken", "package.json"), "{not json");
+    await assert.rejects(piExecutable(join(broken, "pi")), (e: Error) =>
+      /unreadable or malformed/.test(e.message),
+    );
+
+    // A version mismatch is reported as COMPATIBILITY, never accepted.
+    const wrong = join(root, "wrong", "node_modules", "pi");
+    await mkdir(wrong, { recursive: true });
+    await writeFile(
+      join(wrong, "package.json"),
+      JSON.stringify({
+        name: "@earendil-works/pi-coding-agent",
+        version: "9.9.9",
+      }),
+    );
+    await assert.rejects(piExecutable(join(wrong, "pi")), /Unsupported Pi/);
+
+    // The validated version is returned unchanged.
+    const good = join(root, "good", "node_modules", "pi");
+    await mkdir(good, { recursive: true });
+    await writeFile(join(good, "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    await writeFile(
+      join(good, "package.json"),
+      JSON.stringify({
+        name: "@earendil-works/pi-coding-agent",
+        version: SUPPORTED_PI,
+      }),
+    );
+    assert.equal((await piExecutable(join(good, "pi"))).version, SUPPORTED_PI);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
