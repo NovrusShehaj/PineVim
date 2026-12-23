@@ -1,6 +1,13 @@
-import { realpath, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+﻿import {
+  realpath,
+  mkdtemp,
+  mkdir,
+  stat,
+  writeFile,
+  rm,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { PineError } from "../../src/diagnostics.js";
@@ -9,8 +16,10 @@ import { defaults, executable } from "../../src/config.js";
 import { shellQuote } from "../../src/adapters/tmux/config.js";
 import { Tmux } from "../../src/adapters/tmux/client.js";
 import { AppController, newMetadata } from "../../src/core/controller.js";
+import type { TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 
+/**
 /**
  * The harness spawns the real Pi CLI with PineVim's compiled extension.
  * When the suites run under tsx (or any TS-on-the-fly loader), the adapter's
@@ -39,6 +48,42 @@ async function assertRunnableLoader(): Promise<void> {
       `npx tsc -p tsconfig.test.json && node --test ${compiled}. ` +
       `Never point Pi's --extension at TypeScript sources.`,
   );
+}
+
+/**
+ * Integration tests spawn real tmux/Neovim/Pi processes and depend on POSIX
+ * behavior (permission bits, /bin/sh wrappers, terminfo). They are skipped
+ * with an explicit reason where that toolchain is unavailable (e.g. Windows),
+ * so npm test stays green instead of reporting environmental failures.
+ * PINEVIM_REQUIRE_DEPS=1 restores hard failures for release validation.
+ */
+const POSIX = process.platform === "linux" || process.platform === "darwin";
+
+export async function guard(t: TestContext, ...deps: string[]): Promise<void> {
+  const missing: string[] = [];
+  if (!POSIX) missing.push("POSIX platform (tmux/Neovim process model)");
+  for (const name of deps) {
+    if (!(await found(name))) missing.push(name);
+  }
+  if (missing.length === 0) return;
+  const reason =
+    "Integration dependencies unavailable (" +
+    missing.join(", ") +
+    "); install them to run these tests.";
+  if (process.env.PINEVIM_REQUIRE_DEPS === "1") throw new Error(reason);
+  t.skip(reason);
+}
+
+async function found(name: string): Promise<boolean> {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    try {
+      if ((await stat(join(dir, name))).isFile()) return true;
+    } catch {
+      /* try next PATH entry */
+    }
+  }
+  return false;
 }
 export async function until(
   check: () => boolean | Promise<boolean>,

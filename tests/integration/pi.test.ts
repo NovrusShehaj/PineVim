@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { harness, until } from "./harness.js";
+import { guard, harness, until } from "./harness.js";
 test(
   "real Pi fixture provider, busy continuity, custom picker, reload and no replay",
   { timeout: 60000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(120, 30, true);
     const records = async () =>
       readFile(join(h.root, "provider-events"), "utf8").then(
@@ -145,9 +146,10 @@ test(
 test(
   "bundled extension detects collisions on reload and preserves prefix recovery",
   { timeout: 40000 },
-  async () => {
+  async (t) => {
     const { writeFile } = await import("node:fs/promises");
     const { resolve } = await import("node:path");
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       const settings = join(h.env.PI_CODING_AGENT_DIR!, "settings.json");

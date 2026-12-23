@@ -1,4 +1,17 @@
+﻿import type { TestContext } from "node:test";
 import { test } from "node:test";
+/**
+ * A few unit tests exercise POSIX-only mechanics: symlink creation (needs
+ * developer mode on Windows), executable permission bits, and /bin/sh stubs
+ * for terminfo. They are skipped with an explicit reason elsewhere so the
+ * suite reports environmental limits instead of failures.
+ */
+const POSIX = process.platform === "linux" || process.platform === "darwin";
+
+function guardPosix(t: TestContext, what: string): void {
+  if (!POSIX)
+    t.skip(what + " requires POSIX (permission bits / symlinks / sh)");
+}
 import assert from "node:assert/strict";
 import {
   realpath,
@@ -25,6 +38,7 @@ import {
   commandOwnership,
   probePiApiSurface,
   assertPiApiSurface,
+  SUPPORTED_PI,
 } from "../../src/adapters/pi/compatibility.js";
 import { Tmux } from "../../src/adapters/tmux/client.js";
 import {
@@ -265,6 +279,28 @@ test("protocol validates frames, chunk splits, bounds and enums", () => {
   assert.throws(() => new Framer().feed(Buffer.alloc(MAX_RECORD + 1, 65)));
   assert.throws(() => parseRecord("{bad"));
 });
+test("a rejected record never poisons the framer for later valid records", () => {
+  const f = new Framer();
+  const bytes = Buffer.from(JSON.stringify(record) + "\n");
+  assert.equal(f.feed(bytes).length, 1);
+  // An undelimited overlong tail must be dropped, not retained and re-thrown.
+  assert.throws(() => f.feed(Buffer.alloc(MAX_RECORD + 1, 65)));
+  // Without the reset this throws forever and the valid record is lost.
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
+  // A malformed but delimited record must also leave the framer usable.
+  assert.throws(() => f.feed(Buffer.from("{bad\n")));
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
+  // A partial chunk under the limit is buffered, not rejected: it legitimately
+  // prefixes the next record. The following feed is then malformed, and the
+  // framer recovers on the record after that.
+  assert.equal(
+    f.feed(Buffer.alloc(MAX_RECORD + 1, 65).subarray(0, 40)).length,
+    0,
+  );
+  assert.throws(() => f.feed(bytes));
+  assert.equal(f.feed(bytes)[0]?.type, "intent");
+});
 test("fixed helper shell quoting and enum boundary", () => {
   assert.equal(shellQuote("a'b"), "'a'\\''b'");
   assert.ok(
@@ -280,7 +316,8 @@ test("fixed helper shell quoting and enum boundary", () => {
   );
   assert.ok(tmuxConfig("F12", "tmux-256color").includes("unbind -a -T prefix"));
 });
-test("canonical workspace, exclusive locks, atomic private metadata and symlink rejection", async () => {
+test("canonical workspace, exclusive locks, atomic private metadata and symlink rejection", async (t) => {
+  guardPosix(t, "symlink/lock tests");
   const root = await realpath(await mkdtemp(join(tmpdir(), "pv-unit-")));
   try {
     const real = join(root, "workspace");
@@ -328,8 +365,33 @@ test("recovery rejects foreign workspace and malformed identities", () => {
     validateMetadata({ ...m, session: ";kill-server" }, "/workspace"),
   );
 });
+test("legacy previousMode metadata still loads while unknown fields fail", () => {
+  const m = newMetadata(
+    "/workspace",
+    "/workspace",
+    "/tmp/test",
+    "a".repeat(32),
+    defaults,
+    { columns: 120, rows: 30 },
+    { pi: "0.87.1", tmux: "3.7c", node: "26" },
+  );
+  // Metadata written before previousMode was removed must remain recoverable:
+  // the field was persisted but never read, so dropping it is safe.
+  const legacy: unknown = structuredClone(m);
+  (legacy as { state: Record<string, unknown> }).state.previousMode =
+    "IDE_FOCUS";
+  assert.equal(
+    (validateMetadata(legacy, "/workspace") as typeof m).state.mode,
+    m.state.mode,
+  );
+  // A genuinely unknown field is still rejected rather than ignored.
+  const unknown: unknown = structuredClone(m);
+  (unknown as { state: Record<string, unknown> }).state.brandNew = 1;
+  assert.throws(() => validateMetadata(unknown, "/workspace"));
+});
 
-test("diagnostic log refuses symlinks and rotates private allowlisted records", async () => {
+test("diagnostic log refuses symlinks and rotates private allowlisted records", async (t) => {
+  guardPosix(t, "log symlink tests");
   const { Logger } = await import("../../src/diagnostics.js");
   const { stat } = await import("node:fs/promises");
   const root = await realpath(await mkdtemp(join(tmpdir(), "pv-log-")));
@@ -433,7 +495,8 @@ test("prototype command names return usage, never inherited functions", () => {
       assert.throws(() => parseCommand(command, name), /Use \/ide/);
 });
 
-test("terminfo selects screen fallback and reports when neither entry exists", async () => {
+test("terminfo selects screen fallback and reports when neither entry exists", async (t) => {
+  guardPosix(t, "terminfo stub tests");
   const { execFileSync } = await import("node:child_process");
   const root = await realpath(await mkdtemp(join(tmpdir(), "pv-terminfo-")));
   const module = new URL("../../src/adapters/tmux/config.js", import.meta.url)
@@ -467,7 +530,6 @@ test("terminfo selects screen fallback and reports when neither entry exists", a
     await rm(root, { recursive: true, force: true });
   }
 });
-
 test("probePiApiSurface detects available public API hooks", () => {
   const pi = {
     registerTool: () => {},
@@ -527,4 +589,55 @@ test("TmuxClient notify adds severity prefixes and respects existing prefix", as
 
   await client.notify("pinevim: already prefixed");
   assert.equal(client.calls[3]?.[3], "pinevim: already prefixed");
+});
+
+test("the Pi version gate rejects an unsupported or unreadable declared package", async (t) => {
+  guardPosix(t, "Pi version gate tests");
+  const { piExecutable } = await import("../../src/adapters/pi/adapter.js");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pv-pi-")));
+  try {
+    // A package.json that declares Pi but is unparseable must fail loudly.
+    // Swallowing it would keep walking upward and could pass off an
+    // unrelated ancestor as a compatible Pi.
+    const broken = join(root, "broken", "node_modules", ".bin");
+    await mkdir(broken, { recursive: true });
+    // executable() requires an existing, executable target before probing.
+    await writeFile(join(broken, "pi"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o700,
+    });
+    await writeFile(join(root, "broken", "package.json"), "{not json");
+    await assert.rejects(piExecutable(join(broken, "pi")), (e: Error) =>
+      /unreadable or malformed/.test(e.message),
+    );
+
+    // A version mismatch is reported as COMPATIBILITY, never accepted.
+    const wrong = join(root, "wrong", "node_modules", "pi");
+    await mkdir(wrong, { recursive: true });
+    await writeFile(join(wrong, "pi"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o700,
+    });
+    await writeFile(
+      join(wrong, "package.json"),
+      JSON.stringify({
+        name: "@earendil-works/pi-coding-agent",
+        version: "9.9.9",
+      }),
+    );
+    await assert.rejects(piExecutable(join(wrong, "pi")), /Unsupported Pi/);
+
+    // The validated version is returned unchanged.
+    const good = join(root, "good", "node_modules", "pi");
+    await mkdir(good, { recursive: true });
+    await writeFile(join(good, "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    await writeFile(
+      join(good, "package.json"),
+      JSON.stringify({
+        name: "@earendil-works/pi-coding-agent",
+        version: SUPPORTED_PI,
+      }),
+    );
+    assert.equal((await piExecutable(join(good, "pi"))).version, SUPPORTED_PI);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

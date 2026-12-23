@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+﻿import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ try {
   )[0];
   for (const { path } of packed.files) {
     if (
-      !/^(dist\/|README.md$|LICENSE$|package.json$|Docs\/(Compatibility|Testing|Implementation-Evidence).md$)/.test(
+      !/^(dist\/|LICENSE$|README.md$|package.json$|Docs\/(Compatibility|Testing|Implementation-Evidence).md$)/.test(
         path,
       )
     )

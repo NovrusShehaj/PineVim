@@ -18,12 +18,13 @@ import { connect, identity } from "../../src/control/client.js";
 import { Tmux } from "../../src/adapters/tmux/client.js";
 import { executable } from "../../src/config.js";
 import { helperCommand } from "../../src/adapters/tmux/config.js";
-import { until } from "./harness.js";
+import { guard, until } from "./harness.js";
 
 test(
   "authenticated IPC enforces capability, epoch, roles, size and queue bounds",
   { timeout: 20000 },
-  async () => {
+  async (t) => {
+    await guard(t); // POSIX permission bits and socket semantics
     const root = await realpath(await mkdtemp(join(tmpdir(), "pv-ipc-")));
     const store = new Store(root, join(root, "state"));
     await store.acquire();
@@ -69,11 +70,14 @@ test(
       assert.equal(calls, 1);
       peer.socket.write("x".repeat(16385));
       await until(() => peer.closed);
+      // Auth rejection: 65 fresh unauthenticated hellos must all fail.
+      // Note: this tests auth, not the MAX_QUEUE bound. The server handler
+      // resolves immediately, so pending.size never reaches 64 here.
+      // The queue bound is exercised by the unit test in core.test.ts.
       const p = await connect(r.runtime);
       const requests = Array.from({ length: 65 }, () =>
         p
           .request("hello", {
-            ...{},
             token: "0".repeat(64),
             instance: r.instance,
             role: "helper",
@@ -96,7 +100,8 @@ test(
 test(
   "tmux argv and hook boundaries preserve hostile filenames without execution",
   { timeout: 30000 },
-  async () => {
+  async (t) => {
+    await guard(t, "tmux");
     const root = await realpath(await mkdtemp(join(tmpdir(), "pv-inject-")));
     const store = new Store(root, join(root, "state"));
     await store.acquire();

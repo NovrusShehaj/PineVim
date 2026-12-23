@@ -1,4 +1,4 @@
-{
+﻿{
   "name": "pinevim-local",
   "version": "0.1.0",
   "private": true,
@@ -24,15 +24,16 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "copy:themes": "node scripts/copy-themes.mjs dist/piui/themes && mkdir -p build/src && node scripts/copy-themes.mjs build/src/piui/themes",
     "lint": "eslint src tests --max-warnings 0",
-    "format": "prettier --write src tests scripts/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md README.md",
-    "format:check": "prettier --check src tests scripts/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md README.md",
+    "format": "prettier --write src tests scripts/**/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md README.md",
+    "format:check": "prettier --check src tests scripts/**/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md README.md",
     "snapshots:update": "npm run build && node scripts/update-header-snapshots.mjs",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test --test-concurrency=1 build/tests/unit/*.test.js build/tests/integration/*.test.js",
     "test:unit": "npm run copy:themes && tsc -p tsconfig.test.json && node --test build/tests/unit/*.test.js",
     "test:integration": "npm run build && tsc -p tsconfig.test.json && node --test --test-concurrency=1 build/tests/integration/*.test.js",
     "test:phase0": "python3 scripts/phase0.py",
     "benchmark": "npm run build && tsc -p tsconfig.test.json && node scripts/benchmark.mjs",
-    "test:package": "npm run build && node scripts/package-smoke.mjs"
+    "test:package": "npm run build && node scripts/package-smoke.mjs",
+    "test:full": "node scripts/run-with-deps.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "0.87.1",

@@ -2,12 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { connect, identity } from "../../src/control/client.js";
-import { harness, until } from "./harness.js";
+import { guard, harness, until } from "./harness.js";
 
 test(
   "concurrent intents and 200 resize notices converge without duplicate children",
   { timeout: 60000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     let peer;
     try {
@@ -59,7 +60,8 @@ test(
 test(
   "missed death hook is recovered and a missing editor executable preserves Pi",
   { timeout: 40000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       const pi = h.controller.state.agent!.pid;
@@ -81,7 +83,8 @@ test(
 test(
   "stale epoch, bridge generation and foreign workspace are rejected",
   { timeout: 40000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     let peer;
     try {
@@ -132,35 +135,41 @@ test(
   },
 );
 
-test("lost editor creation result never creates a second untracked editor", async () => {
-  const h = await harness();
-  try {
-    const create = h.tmux.createEditor.bind(h.tmux);
-    h.tmux.createEditor = async (...args) => {
-      await create(...args);
-      throw new Error("Synthetic result loss after successful creation");
-    };
-    const agentPid = h.controller.state.agent!.pid;
-    await assert.rejects(h.controller.intent("ide.open"));
-    h.tmux.createEditor = create;
-    const before = await h.tmux.inventory();
-    assert.equal(before.length, 2);
-    await assert.rejects(h.controller.intent("ide.open"), /untracked pane/);
-    const after = await h.tmux.inventory();
-    assert.deepEqual(
-      after.map((p) => p.pid),
-      before.map((p) => p.pid),
-    );
-    assert.ok(after.find((p) => p.pid === agentPid)?.alive);
-  } finally {
-    await h.close();
-  }
-});
+test(
+  "lost editor creation result never creates a second untracked editor",
+  { timeout: 40000 },
+  async (t) => {
+    await guard(t, "nvim", "tmux");
+    const h = await harness();
+    try {
+      const create = h.tmux.createEditor.bind(h.tmux);
+      h.tmux.createEditor = async (...args) => {
+        await create(...args);
+        throw new Error("Synthetic result loss after successful creation");
+      };
+      const agentPid = h.controller.state.agent!.pid;
+      await assert.rejects(h.controller.intent("ide.open"));
+      h.tmux.createEditor = create;
+      const before = await h.tmux.inventory();
+      assert.equal(before.length, 2);
+      await assert.rejects(h.controller.intent("ide.open"), /untracked pane/);
+      const after = await h.tmux.inventory();
+      assert.deepEqual(
+        after.map((p) => p.pid),
+        before.map((p) => p.pid),
+      );
+      assert.ok(after.find((p) => p.pid === agentPid)?.alive);
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test(
   "expired queued intent cannot create an editor after its client deadline",
   { timeout: 30000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     const inventory = h.tmux.inventory.bind(h.tmux);
     let release!: () => void;

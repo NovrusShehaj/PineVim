@@ -1,25 +1,25 @@
-import { test } from "node:test";
+﻿import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PINE_TREE } from "../../src/piui/logo.js";
-import { harness, until } from "./harness.js";
+import { guard, harness, until } from "./harness.js";
 
 /**
  * Deterministic key entry for a headless nvim pane.
  *
  * Flake root cause (pane-dump proven): the original "file loaded" condition
- * — netrw's `scratch.txt 0,0-1` line disappearing — fires while nvim has
+ * â€” netrw's `scratch.txt 0,0-1` line disappearing â€” fires while nvim has
  * only *displayed* the typed `:e scratch.txt` in its command line and has
- * not executed it yet. Everything typed afterwards (`i…`, `Escape`, the
+ * not executed it yet. Everything typed afterwards (`iâ€¦`, `Escape`, the
  * writefile Ex command) is then consumed by that still-open command line:
  * the buffer ends up with literal `iUNSAVED PINEVIM^[` text, the writefile
- * never runs, and the awaited JSON file never appears — the historical
+ * never runs, and the awaited JSON file never appears â€” the historical
  * "Test condition deadline exceeded" flake.
  *
  * The fix is a handshake at each stage, not a sleep:
  * - `ready()`: wait until the statusline positively shows the PineVim
- *   segment pair (`scratch.txt` … `pinevim`, absent from netrw's own line)
+ *   segment pair (`scratch.txt` â€¦ `pinevim`, absent from netrw's own line)
  *   with no open `:e` command line.
  * - `ex()`: Ex text is delivered atomically via tmux set-buffer +
  *   paste-buffer (long `send-keys -l` races nvim's input handling under
@@ -45,9 +45,9 @@ function makeEditorKeys(
   /**
    * True when scratch.txt is the active buffer and no command line is open.
    *
-   * IMPORTANT: nvim's themed statusline renders `scratch.txt 0,0-1 …` for
+   * IMPORTANT: nvim's themed statusline renders `scratch.txt 0,0-1 â€¦` for
    * the loaded (empty) file, so the netrw-era marker `scratch.txt 0,0-1`
-   * can never distinguish buffers — the old `!includes(...)` condition was
+   * can never distinguish buffers â€” the old `!includes(...)` condition was
    * unsatisfiable once the file loaded and always timed out. Detection is
    * positive instead: the statusline must show the PineVim segment pair
    * (`scratch.txt` + `pinevim`, absent from netrw's own line), and no open
@@ -65,7 +65,7 @@ function makeEditorKeys(
   /**
    * Run one Ex command and wait for `effect`. Delivery is atomic (buffer
    * paste), retried up to five times behind a fresh Escape so one swallowed
-   * keystroke cannot derail the run. `effect` must be idempotent —
+   * keystroke cannot derail the run. `effect` must be idempotent â€”
    * writefile, `:w`, and `:qa` all are.
    */
   const ex = async (
@@ -95,7 +95,8 @@ function makeEditorKeys(
 test(
   "real Pi slash integration, normal editor continuity, resize, failures and controller recovery",
   { timeout: 120000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       const piPid = h.controller.state.agent!.pid,
@@ -236,7 +237,8 @@ for (const [columns, rows] of [
   test(
     `first IDE creation at ${columns}x${rows}`,
     { timeout: 40000 },
-    async () => {
+    async (t) => {
+      await guard(t, "nvim", "tmux");
       const h = await harness(columns, rows);
       try {
         await until(async () => {
@@ -289,7 +291,8 @@ for (const [columns, rows] of [
 test(
   "live pane resize switches between compact and full splash headers",
   { timeout: 40000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(80, 24);
     try {
       const pane = h.controller.state.agent!.pane;
@@ -364,7 +367,8 @@ test(
 test(
   "safe shutdown retains foreign tmux jobs",
   { timeout: 40000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       await h.tmux.command(
@@ -389,8 +393,9 @@ test(
 test(
   "clean final-pane shutdown removes runtime and duplicate quit/detach is safe",
   { timeout: 30000 },
-  async () => {
+  async (t) => {
     const { stat } = await import("node:fs/promises");
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       await Promise.all([
