@@ -1,4 +1,4 @@
-﻿import {
+import {
   realpath,
   mkdtemp,
   mkdir,

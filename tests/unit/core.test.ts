@@ -1,4 +1,4 @@
-﻿import type { TestContext } from "node:test";
+import type { TestContext } from "node:test";
 import { test } from "node:test";
 /**
  * A few unit tests exercise POSIX-only mechanics: symlink creation (needs

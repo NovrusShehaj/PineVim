@@ -1,4 +1,4 @@
-﻿import { test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,17 +9,17 @@ import { guard, harness, until } from "./harness.js";
  * Deterministic key entry for a headless nvim pane.
  *
  * Flake root cause (pane-dump proven): the original "file loaded" condition
- * â€” netrw's `scratch.txt 0,0-1` line disappearing â€” fires while nvim has
+ * — netrw's `scratch.txt 0,0-1` line disappearing — fires while nvim has
  * only *displayed* the typed `:e scratch.txt` in its command line and has
- * not executed it yet. Everything typed afterwards (`iâ€¦`, `Escape`, the
+ * not executed it yet. Everything typed afterwards (`i…`, `Escape`, the
  * writefile Ex command) is then consumed by that still-open command line:
  * the buffer ends up with literal `iUNSAVED PINEVIM^[` text, the writefile
- * never runs, and the awaited JSON file never appears â€” the historical
+ * never runs, and the awaited JSON file never appears — the historical
  * "Test condition deadline exceeded" flake.
  *
  * The fix is a handshake at each stage, not a sleep:
  * - `ready()`: wait until the statusline positively shows the PineVim
- *   segment pair (`scratch.txt` â€¦ `pinevim`, absent from netrw's own line)
+ *   segment pair (`scratch.txt` … `pinevim`, absent from netrw's own line)
  *   with no open `:e` command line.
  * - `ex()`: Ex text is delivered atomically via tmux set-buffer +
  *   paste-buffer (long `send-keys -l` races nvim's input handling under
@@ -45,9 +45,9 @@ function makeEditorKeys(
   /**
    * True when scratch.txt is the active buffer and no command line is open.
    *
-   * IMPORTANT: nvim's themed statusline renders `scratch.txt 0,0-1 â€¦` for
+   * IMPORTANT: nvim's themed statusline renders `scratch.txt 0,0-1 …` for
    * the loaded (empty) file, so the netrw-era marker `scratch.txt 0,0-1`
-   * can never distinguish buffers â€” the old `!includes(...)` condition was
+   * can never distinguish buffers — the old `!includes(...)` condition was
    * unsatisfiable once the file loaded and always timed out. Detection is
    * positive instead: the statusline must show the PineVim segment pair
    * (`scratch.txt` + `pinevim`, absent from netrw's own line), and no open
@@ -65,7 +65,7 @@ function makeEditorKeys(
   /**
    * Run one Ex command and wait for `effect`. Delivery is atomic (buffer
    * paste), retried up to five times behind a fresh Escape so one swallowed
-   * keystroke cannot derail the run. `effect` must be idempotent â€”
+   * keystroke cannot derail the run. `effect` must be idempotent —
    * writefile, `:w`, and `:qa` all are.
    */
   const ex = async (
@@ -394,8 +394,8 @@ test(
   "clean final-pane shutdown removes runtime and duplicate quit/detach is safe",
   { timeout: 30000 },
   async (t) => {
-    const { stat } = await import("node:fs/promises");
     await guard(t, "nvim", "tmux");
+    const { stat } = await import("node:fs/promises");
     const h = await harness();
     try {
       await Promise.all([
