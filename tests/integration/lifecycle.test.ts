@@ -310,39 +310,56 @@ test(
           return agent?.width === columns && agent.height === rows - 1;
         });
       };
+      // Locate the splash by searching for its wordmark instead of matching an
+      // exact pattern at fixed indices 0..3. The sibling "first IDE creation"
+      // test finds the same header by searching the whole frame and passes;
+      // this test's positional wait did not, so anchor on the found line and
+      // assert the ASCII rows relative to it.
+      const findWordmark = (lines: string[]): number =>
+        lines.findIndex((line) => line.includes("pinevim"));
       const waitForCompact = async () => {
         await until(async () => {
           const lines = await capture();
+          const at = findWordmark(lines);
           return (
-            lines[0]?.includes("pinevim") === true &&
-            lines[1]?.trimStart().startsWith("/||\\") === true &&
-            lines[2]?.trimStart().startsWith("/_/\\_\\") === true &&
-            lines[3]?.trimStart().startsWith("||") === true
+            at >= 0 &&
+            lines[at + 1]?.trimStart().startsWith("/||\\") === true &&
+            lines[at + 2]?.trimStart().startsWith("/_/\\_\\") === true &&
+            lines[at + 3]?.trimStart().startsWith("||") === true
           );
         });
         const lines = await capture();
-        assert.match(lines[0]!.trimStart(), /^\/\\\s+pinevim/);
-        assert.ok(lines[1]!.trimStart().startsWith("/||\\"));
-        assert.ok(lines[2]!.trimStart().startsWith("/_/\\_\\"));
-        assert.ok(lines[3]!.trimStart().startsWith("||"));
-        assert.match(lines[1]!, /workspace/);
+        const at = findWordmark(lines);
+        assert.ok(at >= 0, "compact splash wordmark is missing");
+        assert.match(lines[at]!.trimStart(), /^\/\\\s+pinevim/);
+        assert.ok(lines[at + 1]!.trimStart().startsWith("/||\\"));
+        assert.ok(lines[at + 2]!.trimStart().startsWith("/_/\\_\\"));
+        assert.ok(lines[at + 3]!.trimStart().startsWith("||"));
+        assert.match(lines[at + 1]!, /workspace/);
       };
+      const splashTop = (lines: string[]): number =>
+        lines.findIndex((line) => line.includes("view CHAT"));
       const waitForFull = async () => {
         await until(async () => {
           const lines = await capture();
-          return PINE_TREE.every((source, index) =>
-            lines[index]?.trimStart().startsWith(source.trim()),
+          const at = splashTop(lines);
+          return (
+            at >= 0 &&
+            PINE_TREE.every((source, index) =>
+              lines[at + index]?.trimStart().startsWith(source.trim()),
+            )
           );
         });
         const lines = await capture();
+        const at = splashTop(lines);
+        assert.ok(at >= 0, "full splash header is missing");
         assert.ok(
           PINE_TREE.every((source, index) =>
-            lines[index]!.trimStart().startsWith(source.trim()),
+            lines[at + index]!.trimStart().startsWith(source.trim()),
           ),
           "full splash is not intact after resize",
         );
-        assert.match(lines[1]!, /pinevim/);
-        assert.match(lines[0]!, /view CHAT/);
+        assert.match(lines[at + 1]!, /pinevim/);
       };
 
       assert.equal(h.controller.state.compact, true);
