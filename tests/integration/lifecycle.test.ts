@@ -302,6 +302,25 @@ test(
         const first = frame.split("\n").findIndex((line) => line.trim());
         return first < 0 ? [] : frame.split("\n").slice(first);
       };
+      // Diagnostic: on a timeout the failure message alone cannot show what the
+      // agent pane actually rendered. Dump it so the next CI run is evidence
+      // rather than another guess.
+      const dumpPane = async (stage: string): Promise<string> => {
+        const frame = await h.tmux.command("capture-pane", "-p", "-t", pane);
+        const geom = h.controller.state.geometry;
+        const panes = await h.tmux.inventory();
+        const agent = panes.find((p) => p.pane === pane);
+        return [
+          `--- pane dump at ${stage} ---`,
+          `state.geometry: ${geom.columns}x${geom.rows} compact=${h.controller.state.compact}`,
+          `agent pane: width=${agent?.width ?? "n/a"} height=${agent?.height ?? "n/a"} zoomed=${agent?.zoomed ?? "n/a"}`,
+          "captured frame:",
+          frame
+            .split("\n")
+            .map((line, i) => `  [${String(i).padStart(2, "0")}] ${line}`)
+            .join("\n"),
+        ].join("\n");
+      };
       const waitForGeometry = async (columns: number, rows: number) => {
         h.controller.state.geometry = { columns, rows };
         await h.controller.intent("reconcile");
@@ -311,15 +330,22 @@ test(
         });
       };
       const waitForCompact = async () => {
-        await until(async () => {
-          const lines = await capture();
-          return (
-            lines[0]?.includes("pinevim") === true &&
-            lines[1]?.trimStart().startsWith("/||\\") === true &&
-            lines[2]?.trimStart().startsWith("/_/\\_\\") === true &&
-            lines[3]?.trimStart().startsWith("||") === true
+        try {
+          await until(async () => {
+            const lines = await capture();
+            return (
+              lines[0]?.includes("pinevim") === true &&
+              lines[1]?.trimStart().startsWith("/||\\") === true &&
+              lines[2]?.trimStart().startsWith("/_/\\_\\") === true &&
+              lines[3]?.trimStart().startsWith("||") === true
+            );
+          });
+        } catch (error) {
+          throw new Error(
+            `${(error as Error).message} (compact)\n${await dumpPane("waitForCompact")}`,
+            { cause: error },
           );
-        });
+        }
         const lines = await capture();
         assert.match(lines[0]!.trimStart(), /^\/\\\s+pinevim/);
         assert.ok(lines[1]!.trimStart().startsWith("/||\\"));
