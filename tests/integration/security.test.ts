@@ -18,12 +18,13 @@ import { connect, identity } from "../../src/control/client.js";
 import { Tmux } from "../../src/adapters/tmux/client.js";
 import { executable } from "../../src/config.js";
 import { helperCommand } from "../../src/adapters/tmux/config.js";
-import { until } from "./harness.js";
+import { guard, until } from "./harness.js";
 
 test(
   "authenticated IPC enforces capability, epoch, roles, size and queue bounds",
   { timeout: 20000 },
-  async () => {
+  async (t) => {
+    await guard(t); // POSIX permission bits and socket semantics
     const root = await realpath(await mkdtemp(join(tmpdir(), "pv-ipc-")));
     const store = new Store(root, join(root, "state"));
     await store.acquire();
@@ -96,7 +97,8 @@ test(
 test(
   "tmux argv and hook boundaries preserve hostile filenames without execution",
   { timeout: 30000 },
-  async () => {
+  async (t) => {
+    await guard(t, "tmux");
     const root = await realpath(await mkdtemp(join(tmpdir(), "pv-inject-")));
     const store = new Store(root, join(root, "state"));
     await store.acquire();
