@@ -454,6 +454,10 @@ test("the Pi version gate rejects an unsupported or unreadable declared package"
     // unrelated ancestor as a compatible Pi.
     const broken = join(root, "broken", "node_modules", ".bin");
     await mkdir(broken, { recursive: true });
+    // executable() requires an existing, executable target before probing.
+    await writeFile(join(broken, "pi"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o700,
+    });
     await writeFile(join(root, "broken", "package.json"), "{not json");
     await assert.rejects(piExecutable(join(broken, "pi")), (e: Error) =>
       /unreadable or malformed/.test(e.message),
@@ -462,6 +466,9 @@ test("the Pi version gate rejects an unsupported or unreadable declared package"
     // A version mismatch is reported as COMPATIBILITY, never accepted.
     const wrong = join(root, "wrong", "node_modules", "pi");
     await mkdir(wrong, { recursive: true });
+    await writeFile(join(wrong, "pi"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o700,
+    });
     await writeFile(
       join(wrong, "package.json"),
       JSON.stringify({
