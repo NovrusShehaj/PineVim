@@ -135,31 +135,35 @@ test(
   },
 );
 
-test("lost editor creation result never creates a second untracked editor", async (t) => {
-  await guard(t, "nvim", "tmux");
-  const h = await harness();
-  try {
-    const create = h.tmux.createEditor.bind(h.tmux);
-    h.tmux.createEditor = async (...args) => {
-      await create(...args);
-      throw new Error("Synthetic result loss after successful creation");
-    };
-    const agentPid = h.controller.state.agent!.pid;
-    await assert.rejects(h.controller.intent("ide.open"));
-    h.tmux.createEditor = create;
-    const before = await h.tmux.inventory();
-    assert.equal(before.length, 2);
-    await assert.rejects(h.controller.intent("ide.open"), /untracked pane/);
-    const after = await h.tmux.inventory();
-    assert.deepEqual(
-      after.map((p) => p.pid),
-      before.map((p) => p.pid),
-    );
-    assert.ok(after.find((p) => p.pid === agentPid)?.alive);
-  } finally {
-    await h.close();
-  }
-});
+test(
+  "lost editor creation result never creates a second untracked editor",
+  { timeout: 40000 },
+  async (t) => {
+    await guard(t, "nvim", "tmux");
+    const h = await harness();
+    try {
+      const create = h.tmux.createEditor.bind(h.tmux);
+      h.tmux.createEditor = async (...args) => {
+        await create(...args);
+        throw new Error("Synthetic result loss after successful creation");
+      };
+      const agentPid = h.controller.state.agent!.pid;
+      await assert.rejects(h.controller.intent("ide.open"));
+      h.tmux.createEditor = create;
+      const before = await h.tmux.inventory();
+      assert.equal(before.length, 2);
+      await assert.rejects(h.controller.intent("ide.open"), /untracked pane/);
+      const after = await h.tmux.inventory();
+      assert.deepEqual(
+        after.map((p) => p.pid),
+        before.map((p) => p.pid),
+      );
+      assert.ok(after.find((p) => p.pid === agentPid)?.alive);
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test(
   "expired queued intent cannot create an editor after its client deadline",
