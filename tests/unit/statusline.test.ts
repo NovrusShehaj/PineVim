@@ -268,7 +268,12 @@ describe("status line", () => {
     const paper = paletteForStatus("pinevim-paper", true);
     // Each mood theme picks a different tmux color name so they
     // are visually distinguishable in 256-color terminals.
-    const accents = new Set([dusk.accent, sunrise.accent, aurora.accent, paper.accent]);
+    const accents = new Set([
+      dusk.accent,
+      sunrise.accent,
+      aurora.accent,
+      paper.accent,
+    ]);
     assert.equal(accents.size, 4, "mood themes must pick distinct accents");
     assert.equal(dusk.accent, "cyan");
     assert.equal(sunrise.accent, "yellow");

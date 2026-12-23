@@ -112,7 +112,8 @@ async function build() {
     const src = await readFile(bindingPath, "utf8");
     // Extract the binding object literal for the help footer.
     const m = /bindings\s*=\s*\{[\s\S]*?\}/m.exec(src);
-    if (m) bindingDoc = `\n// Source: ${bindingPath}\n// bindings = ${m[0].replace(/\s+/g, " ")}\n`;
+    if (m)
+      bindingDoc = `\n// Source: ${bindingPath}\n// bindings = ${m[0].replace(/\s+/g, " ")}\n`;
   } catch {
     /* file missing; skip the documentation footer */
   }

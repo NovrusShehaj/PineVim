@@ -371,7 +371,10 @@ export class Tmux {
       error: "\u2717", // ✗
       success: "\u2713", // ✓
     };
-    const role: Record<typeof severity, "muted" | "warning" | "error" | "success"> = {
+    const role: Record<
+      typeof severity,
+      "muted" | "warning" | "error" | "success"
+    > = {
       info: "muted",
       warning: "warning",
       error: "error",
@@ -382,10 +385,10 @@ export class Tmux {
     const safe = message.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
     // Doubling `#` is required because tmux treats `#` as a format
     // introducer in `display-message` arguments.
-    const payload = sgr(role[severity], `${glyph[severity]} pinevim: ${safe}`).replace(
-      /#/g,
-      "##",
-    );
+    const payload = sgr(
+      role[severity],
+      `${glyph[severity]} pinevim: ${safe}`,
+    ).replace(/#/g, "##");
     if ([...payload].length > 500) return; // bounded; do not block on overflow
     await this.command("display-message", "-d", "8000", payload);
   }

@@ -23,10 +23,7 @@ import { plain } from "../../diagnostics.js";
 import { fit, glyphs } from "../../piui/glyphs.js";
 import { tmuxFg, visibleWidth, type SgrRole } from "./styled.js";
 import type { State } from "../../core/state.js";
-import {
-  type AgentPalette,
-  paletteForTheme,
-} from "./palette.js";
+import { type AgentPalette, paletteForTheme } from "./palette.js";
 
 /** Decoded bridge telemetry (parsed from the extension status payload). */
 export interface AgentTelemetry {
