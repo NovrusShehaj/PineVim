@@ -15,6 +15,9 @@ export const intents = [
   "retry",
   "help",
   "status",
+  "timeline",
+  "search",
+  "insights",
   "reconcile",
 ] as const;
 export type Intent = (typeof intents)[number];

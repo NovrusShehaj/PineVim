@@ -14,6 +14,7 @@ export const messageTypes = [
   "event",
   "shutdown",
   "confirm",
+  "view",
   "ack",
   "result",
 ] as const;
@@ -77,14 +78,26 @@ export function parseRecord(line: string): RecordMessage {
       "sessionId",
       "sessionFile",
       "busy",
+      "telemetry",
+      "timeline",
     ],
     intent: ["intent"],
-    status: ["sessionId", "sessionFile", "busy", "ide", "pinevim", "cwd"],
+    status: [
+      "sessionId",
+      "sessionFile",
+      "busy",
+      "ide",
+      "pinevim",
+      "cwd",
+      "telemetry",
+      "timeline",
+    ],
     event: ["event"],
     shutdown: ["cancel"],
     confirm: ["nonce", "action"],
     ack: [],
     result: ["ok", "code", "message", "epoch", "generation"],
+    view: ["mode", "focus"],
   };
   if (Object.keys(p).some((k) => !allowed[v.type as MessageType].includes(k)))
     throw new PineError("PROTOCOL", "Unknown control payload field.");
@@ -115,6 +128,11 @@ export function parseRecord(line: string): RecordMessage {
       valid =
         text(p.nonce, 80) && (p.action === "quit" || p.action === "retry");
       break;
+    case "view":
+      valid =
+        (p.mode === "CHAT" || p.mode === "IDE") &&
+        (p.focus === "agent" || p.focus === "editor");
+      break;
     case "result":
       valid =
         typeof p.ok === "boolean" &&
@@ -127,6 +145,13 @@ export function parseRecord(line: string): RecordMessage {
     if (p[k] !== undefined && typeof p[k] !== "boolean") valid = false;
   for (const k of ["cwd", "sessionFile"])
     if (p[k] !== undefined && p[k] !== null && !text(p[k])) valid = false;
+  // Additive telemetry line (v1.1): `lifecycle|run|failed|turn|wait|ctx`.
+  // Bounded ASCII; malformed values are rejected (the controller then falls
+  // back to the busy bit rather than rendering untrusted content).
+  if (p.telemetry !== undefined) {
+    if (!text(p.telemetry, 64) || !/^[a-z|0-9-]+$/.test(p.telemetry as string))
+      valid = false;
+  }
   if (
     p.sessionId !== undefined &&
     p.sessionId !== null &&
@@ -142,6 +167,16 @@ export function parseRecord(line: string): RecordMessage {
       typeof p.pinevim === "boolean" &&
       (p.sessionId === null || text(p.sessionId, 256)) &&
       (p.sessionFile === null || text(p.sessionFile));
+  }
+  // Additive session timeline (v1.2): `idx|seconds|tools|failed|stop|names`
+  // per closed run, `;`-joined, newest last; empty string means no closed
+  // runs. Strictly bounded so the controller renders none of it unfiltered.
+  if (p.timeline !== undefined) {
+    if (
+      !text(p.timeline, 2048) ||
+      !/^[0-9;.|a-z -]*$/.test(p.timeline as string)
+    )
+      valid = false;
   }
   if (
     p.generation !== undefined &&
@@ -198,9 +233,12 @@ interface Pending {
   generation: number;
   epoch: string;
 }
+const SEEN_WINDOW = 1024;
 export class Peer extends EventEmitter {
   private pending = new Map<string, Pending>();
+  /** Recent request ids. Oldest ids fall out of the window; the socket stays open. */
   private seen = new Set<string>();
+  private seenOrder: string[] = [];
   private incoming = 0;
   private framer = new Framer();
   closed = false;
@@ -295,16 +333,20 @@ export class Peer extends EventEmitter {
       }
       return;
     }
-    // Duplicates are never executed twice; no retransmission/replay after lost replies.
-    if (
-      this.seen.has(m.requestId) ||
-      this.incoming >= MAX_QUEUE ||
-      this.seen.size >= 1024
-    ) {
+    // Duplicates inside the window are ignored. A full window prunes the
+    // oldest id instead of closing a healthy peer. In-flight overflow still
+    // closes, because that is a burst the handler cannot drain.
+    if (this.incoming >= MAX_QUEUE) {
       this.close();
       return;
     }
+    if (this.seen.has(m.requestId)) return;
     this.seen.add(m.requestId);
+    this.seenOrder.push(m.requestId);
+    while (this.seenOrder.length > SEEN_WINDOW) {
+      const oldest = this.seenOrder.shift();
+      if (oldest) this.seen.delete(oldest);
+    }
 
     this.incoming++;
     this.send({ ...m, type: "ack", payload: {} });

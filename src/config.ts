@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { PineError } from "./diagnostics.js";
+import { validateBudgetInput } from "./piui/budget.js";
 export interface Config {
   prefix: string;
   agentRatio: number | null;
@@ -10,6 +11,46 @@ export interface Config {
   nvim: string;
   tmux: string;
   logLevel: "off" | "debug";
+  /** PineVIM in-pane UI controls (plan §30). Absent fields keep defaults. */
+  ui: UiConfig;
+}
+export type ConfirmPolicy = "ask" | "always" | "never";
+export interface UiConfig {
+  /** Master switch for the PineVIM frame inside the Pi pane. */
+  enabled: boolean;
+  /** Terminal-safe motion: animated working indicator vs static glyph. */
+  motion: "on" | "off";
+  /** Glyph vocabulary: Unicode with ASCII fallback per glyph. */
+  glyphs: "unicode" | "ascii";
+  /**
+   * PineVIM theme (plan §12): "auto" follows the terminal color mode;
+   * explicit pinevim-* names pin that theme. Applied non-persistently;
+   * the user's Pi theme choice is only overridden while PineVIM runs.
+   */
+  theme:
+    | "auto"
+    | "pinevim-dark"
+    | "pinevim-light"
+    | "pinevim-mono"
+    | "pinevim-neon"
+    | "pinevim-cyberpunk"
+    | "pinevim-forest"
+    | "pinevim-snow";
+  /**
+   * Per-action confirmation policy for destructive or recovery actions
+   * (plan H-04): "ask" prompts via tmux when a client is attached and
+   * refuses with guidance headless; "always" refuses until the user
+   * repeats the action; "never" proceeds without prompting, enabling
+   * headless and scripted recovery.
+   */
+  confirm: { quit: ConfirmPolicy; retry: ConfirmPolicy };
+  /**
+   * Session cost ceiling (Tier 2 #6). Absent keys mean disabled. `warnAt`
+   * notifies once when session spend crosses the threshold; `stopAt` blocks
+   * further model work at the enforcement boundary in the Pi extension.
+   * Both are USD numbers from the session's cumulative usage.
+   */
+  budget?: { warnAt?: number; stopAt?: number };
 }
 export const defaults: Config = {
   prefix: "F12",
@@ -18,6 +59,13 @@ export const defaults: Config = {
   nvim: "nvim",
   tmux: "tmux",
   logLevel: "off",
+  ui: {
+    enabled: true,
+    motion: "on",
+    glyphs: "unicode",
+    theme: "auto",
+    confirm: { quit: "ask", retry: "ask" },
+  },
 };
 export function xdg(name: string, fallback: string): string {
   const value = process.env[name];
@@ -33,7 +81,7 @@ export function validateConfig(input: unknown): Config {
     if (!Object.hasOwn(defaults, key))
       throw new PineError(
         "CONFIG",
-        "Unknown field in PineVim config; allowed: prefix, agentRatio, pi, nvim, tmux, logLevel.",
+        "Unknown field in PineVim config; allowed: prefix, agentRatio, pi, nvim, tmux, logLevel, ui.",
       );
     switch (key) {
       case "prefix":
@@ -78,6 +126,94 @@ export function validateConfig(input: unknown): Config {
         if (value !== "off" && value !== "debug")
           throw new PineError("CONFIG", "logLevel must be off or debug.");
         c.logLevel = value;
+        break;
+      case "ui": {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+          throw new PineError("CONFIG", "ui must be an object.");
+        const ui: UiConfig = {
+          ...defaults.ui,
+          confirm: { ...defaults.ui.confirm },
+        } as UiConfig;
+        // defaults.ui is shared; give each parse its own copy so a partial
+        // ui section cannot mutate the defaults object.
+        ui.theme = "auto";
+        for (const [key, item] of Object.entries(value)) {
+          if (
+            key !== "enabled" &&
+            key !== "motion" &&
+            key !== "glyphs" &&
+            key !== "theme" &&
+            key !== "confirm" &&
+            key !== "budget"
+          )
+            throw new PineError(
+              "CONFIG",
+              "Unknown field in ui config; allowed: enabled, motion, glyphs, theme, confirm, budget.",
+            );
+          if (key === "enabled") {
+            if (typeof item !== "boolean")
+              throw new PineError("CONFIG", "ui.enabled must be a boolean.");
+            ui.enabled = item;
+          }
+          if (key === "motion") {
+            if (item !== "on" && item !== "off")
+              throw new PineError("CONFIG", "ui.motion must be on or off.");
+            ui.motion = item;
+          }
+          if (key === "glyphs") {
+            if (item !== "unicode" && item !== "ascii")
+              throw new PineError(
+                "CONFIG",
+                "ui.glyphs must be unicode or ascii.",
+              );
+            ui.glyphs = item;
+          }
+          if (key === "theme") {
+            if (
+              item !== "auto" &&
+              item !== "pinevim-dark" &&
+              item !== "pinevim-light" &&
+              item !== "pinevim-mono" &&
+              item !== "pinevim-neon" &&
+              item !== "pinevim-cyberpunk" &&
+              item !== "pinevim-forest" &&
+              item !== "pinevim-snow"
+            )
+              throw new PineError(
+                "CONFIG",
+                "ui.theme must be auto or a pinevim theme (dark, light, mono, neon, cyberpunk, forest, snow).",
+              );
+            ui.theme = item;
+          }
+          if (key === "budget") {
+            // Delegates to the budget module's validator so the config file,
+            // the guard, and the tests share one rule set.
+            const budget = validateBudgetInput(item, (message) => {
+              throw new PineError("CONFIG", message);
+            });
+            if (budget.warnAt !== undefined || budget.stopAt !== undefined)
+              ui.budget = budget;
+          }
+          if (key === "confirm") {
+            if (!item || typeof item !== "object" || Array.isArray(item))
+              throw new PineError("CONFIG", "ui.confirm must be an object.");
+            for (const [action, policy] of Object.entries(item)) {
+              if (action !== "quit" && action !== "retry")
+                throw new PineError(
+                  "CONFIG",
+                  "Unknown field in ui.confirm; allowed: quit, retry.",
+                );
+              if (policy !== "ask" && policy !== "always" && policy !== "never")
+                throw new PineError(
+                  "CONFIG",
+                  `ui.confirm.${action} must be ask, always or never.`,
+                );
+              ui.confirm[action] = policy;
+            }
+          }
+        }
+        c.ui = ui;
+      }
     }
   }
   return c;

@@ -36,8 +36,11 @@ import { Framer, parseRecord, MAX_RECORD } from "../../src/control/protocol.js";
 import { parseCommand } from "../../src/adapters/pi/extension.js";
 import {
   commandOwnership,
+  probePiApiSurface,
+  assertPiApiSurface,
   SUPPORTED_PI,
 } from "../../src/adapters/pi/compatibility.js";
+import { Tmux } from "../../src/adapters/tmux/client.js";
 import {
   shellQuote,
   helperCommand,
@@ -51,6 +54,7 @@ import {
 } from "../../src/persistence.js";
 import { defaults } from "../../src/config.js";
 import { newMetadata } from "../../src/core/controller.js";
+import { piAgentDir } from "../../src/core/theme-install.js";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 const living = (pane: string, pid: number) => ({
   pane,
@@ -174,6 +178,64 @@ test("collision ownership uses exact invocation and source", () => {
     commandOwnership([command("ide", "/bundle", "prompt")], "/bundle").ide,
     false,
   );
+});
+test("ui.confirm policy defaults, parses and rejects without echoing", () => {
+  const parsed = validateConfig({ ui: { confirm: { retry: "never" } } });
+  assert.equal(parsed.ui.confirm.quit, "ask");
+  assert.equal(parsed.ui.confirm.retry, "never");
+  assert.deepEqual(validateConfig({}).ui.confirm, {
+    quit: "ask",
+    retry: "ask",
+  });
+  for (const bad of [
+    { ui: { confirm: { cancel: "never" } } },
+    { ui: { confirm: { quit: "CANARY" } } },
+    { ui: { confirm: "always" } },
+    { ui: { confirm: null } },
+  ])
+    assert.throws(
+      () => validateConfig(bad),
+      (e) => e instanceof Error && !String(e).includes("CANARY"),
+    );
+});
+test("pi agent-dir resolution matches Pi's getAgentDir", async () => {
+  // The controller avoids importing Pi's library (module-graph cost); this
+  // pin fails if Pi changes its resolution and PineVim would write themes
+  // to the wrong directory.
+  const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+  process.env.PI_CODING_AGENT_DIR = join("~", "pin-agent");
+  assert.equal(await piAgentDir(), getAgentDir());
+  process.env.PI_CODING_AGENT_DIR = "/abs/pin-agent";
+  assert.equal(await piAgentDir(), getAgentDir());
+  delete process.env.PI_CODING_AGENT_DIR;
+  const { homedir } = await import("node:os");
+  assert.equal(join(homedir(), ".pi", "agent"), getAgentDir());
+});
+test("timeline payload validates, parses and drops malformed entries", () => {
+  const record = (timeline: unknown) =>
+    JSON.stringify({
+      version: 1,
+      requestId: "id",
+      generation: 1,
+      epoch: "epoch",
+      type: "status",
+      payload: {
+        cwd: "/w",
+        busy: false,
+        ide: false,
+        pinevim: true,
+        sessionId: null,
+        sessionFile: null,
+        timeline,
+      },
+    }) + "\n";
+  // Well-formed payload passes the protocol validator.
+  const parsed = parseRecord(record("1|5|2|0|0|read bash;2|12|3|1|1|edit"));
+  assert.equal(parsed.type, "status");
+  // Uppercase is outside the bounded vocabulary -> whole payload rejected.
+  assert.throws(() => parseRecord(record("1|5|2|0|0|READ")));
+  // Oversized payload is rejected.
+  assert.throws(() => parseRecord(record("1|".repeat(4096))));
 });
 test("config rejects secret fields, shell commands, invalid enums without echo", () => {
   for (const input of [
@@ -468,6 +530,67 @@ test("terminfo selects screen fallback and reports when neither entry exists", a
     await rm(root, { recursive: true, force: true });
   }
 });
+test("probePiApiSurface detects available public API hooks", () => {
+  const pi = {
+    registerTool: () => {},
+    registerEntryRenderer: () => {},
+    registerCommand: () => {},
+    registerShortcut: () => {},
+    on: () => {},
+  };
+  const ctx = {
+    ui: {
+      setHeader: () => {},
+      setFooter: () => {},
+      setEditorComponent: () => {},
+      setWidget: () => {},
+      setWorkingIndicator: () => {},
+    },
+  };
+  const report = probePiApiSurface(pi, ctx);
+  assert.equal(report.hasSetHeader, true);
+  assert.equal(report.hasSetFooter, true);
+  assert.equal(report.hasSetEditorComponent, true);
+  assert.equal(report.hasSetWidget, true);
+  assert.equal(report.hasSetWorkingIndicator, true);
+  assert.equal(report.hasRegisterTool, true);
+  assert.equal(report.hasRegisterEntryRenderer, true);
+  assert.equal(report.hasRegisterCommand, true);
+  assert.equal(report.hasRegisterShortcut, true);
+  assert.equal(report.hasOn, true);
+  assert.doesNotThrow(() => assertPiApiSurface(pi, ctx));
+});
+
+test("assertPiApiSurface throws PineError when hooks are missing", () => {
+  assert.throws(
+    () => assertPiApiSurface({}, {}),
+    /Incompatible Pi API surface; missing: ctx\.ui\.setHeader/,
+  );
+});
+
+test("TmuxClient notify adds severity prefixes and respects existing prefix", async () => {
+  class TestTmux extends Tmux {
+    readonly calls: string[][] = [];
+    override async command(...args: string[]): Promise<string> {
+      this.calls.push(args);
+      return "";
+    }
+  }
+  const client = new TestTmux("tmux", "/fake/runtime");
+
+  await client.notify("something went wrong", "error");
+  assert.equal(client.calls[0]?.[3], "pinevim error: something went wrong");
+
+  await client.notify("caution advised", "warning");
+  assert.equal(client.calls[1]?.[3], "pinevim warning: caution advised");
+
+  await client.notify("status update", "info");
+  assert.equal(client.calls[2]?.[3], "pinevim: status update");
+
+  await client.notify("pinevim: already prefixed");
+  assert.equal(client.calls[3]?.[3], "pinevim: already prefixed");
+});
+
 test("the Pi version gate rejects an unsupported or unreadable declared package", async (t) => {
   guardPosix(t, "Pi version gate tests");
   const { piExecutable } = await import("../../src/adapters/pi/adapter.js");

@@ -1,10 +1,54 @@
 import { randomUUID } from "node:crypto";
 import { open, unlink, rmdir } from "node:fs/promises";
 import { constants } from "node:fs";
-import { join, basename } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Tmux, type Pane } from "../adapters/tmux/client.js";
 import { Coalescer } from "../adapters/tmux/events.js";
+import {
+  statusOptionValue,
+  paletteForStatus,
+  type AgentTelemetry,
+} from "../adapters/tmux/statusline.js";
+import {
+  helpPanelLines,
+  insightsPanelLines,
+  statusPanelLines,
+  timelinePanelLines,
+} from "../adapters/tmux/panels.js";
+import { parseTelemetryLine } from "../piui/lifecycle.js";
+import type { TimelineEntry } from "../piui/runs.js";
+import { readInsights } from "../piui/run-store.js";
+
+/**
+ * Parse the bridge's bounded timeline payload (validated by the protocol
+ * schema before this runs). Malformed entries are dropped, never rendered.
+ */
+function parseTimeline(line: string): TimelineEntry[] {
+  return line
+    .split(";")
+    .filter(Boolean)
+    .flatMap((record) => {
+      const [idx, seconds, tools, failed, stopped, names] = record.split("|");
+      const index = Number(idx);
+      if (!Number.isSafeInteger(index) || index <= 0) return [];
+      return [
+        {
+          index,
+          seconds:
+            seconds === undefined || seconds === ""
+              ? null
+              : Math.max(0, Number(seconds) || 0),
+          tools: Math.max(0, Number(tools) || 0),
+          failed: Math.max(0, Number(failed) || 0),
+          interrupted: stopped === "1",
+          toolNames: (names ?? "").split(" ").filter(Boolean).slice(0, 6),
+        },
+      ];
+    })
+    .slice(-12);
+}
+import { installThemesToPi } from "./theme-install.js";
 import { piCommand } from "../adapters/pi/adapter.js";
 import { ControlServer, type ClientIdentity } from "../control/server.js";
 import {
@@ -16,7 +60,14 @@ import {
 import { Store, type Metadata } from "../persistence.js";
 import { type Config } from "../config.js";
 import { editorCommand } from "../editor.js";
-import { Logger, PineError, safeError, plain } from "../diagnostics.js";
+import { themeDirectory } from "../piui/theme.js";
+import {
+  Logger,
+  PineError,
+  userFacing,
+  recoveryCopy,
+  plain,
+} from "../diagnostics.js";
 import { agentWidth, tooSmall } from "./layout.js";
 import {
   initialState,
@@ -60,6 +111,12 @@ export class AppController {
   private lastStatus = "";
   private stopped = false;
   private slash = { ide: false, pinevim: false };
+  /** Decoded bridge telemetry; null when the bridge is down. */
+  private telemetry: AgentTelemetry | null = null;
+  /** Closed-run history reported by the bridge; empty when unavailable. */
+  private timeline: TimelineEntry[] = [];
+  private themesCopied = false;
+  private welcome = false;
   onStop: (message: string) => void = () => {};
   constructor(
     readonly config: Config,
@@ -108,6 +165,14 @@ export class AppController {
   async start(resume = false, picker = false): Promise<void> {
     await this.enqueue(async () => {
       await this.server.listen();
+      // Install bundled themes into Pi's native themes dir BEFORE the agent
+      // pane spawns: Pi resolves a persisted theme name at startup, before
+      // extension discovery runs, so an extension-only registration would
+      // fail with "Theme not found" on the launch after a /settings pick.
+      this.themesCopied = (await installThemesToPi()) !== null;
+      if (!this.themesCopied)
+        await this.logger.write({ event: "failure", code: "THEME" });
+      this.welcome = !resume && (await this.store.claimWelcome());
       if (!resume) {
         await this.tmux.configure(this.config.prefix);
         // Publish runtime identity before a child can exist. If the controller dies
@@ -123,6 +188,7 @@ export class AppController {
           this.state.geometry.rows,
           piCommand(this.piPath, picker ? "picker" : undefined),
           this.metadata.instance,
+          this.uiEnvironment(),
         );
         this.metadata.session = pane.session;
         this.metadata.window = pane.window;
@@ -140,8 +206,17 @@ export class AppController {
         this.state.lifecycle = "running";
         this.state.bridge = false;
         this.state.pending = null;
+        await this.tmux.notifyBranded(
+          "Resumed workspace. Unfinished tool calls were not replayed.",
+          "info",
+        );
       }
-      await this.tmux.bindings(process.execPath, helper, this.config.prefix);
+      await this.tmux.bindings(
+        process.execPath,
+        helper,
+        this.config.prefix,
+        this.config.ui.glyphs === "ascii",
+      );
       await this.apply(this.state);
       await this.persist();
     });
@@ -228,11 +303,13 @@ export class AppController {
     )
       throw new PineError("STALE", "Stale Pi bridge; reconnect.");
     if (m.type === "status" && who.role === "bridge") {
+      const firstStatus = !this.state.bridge;
       this.state.bridge = true;
       if (this.state.agent) this.state.agent.ready = true;
       this.bridgeStatus(m.payload);
       await this.persist();
       await this.renderStatus();
+      if (firstStatus) await this.pushView();
       return {};
     }
     if (m.type === "intent") {
@@ -280,6 +357,14 @@ export class AppController {
       typeof p.sessionFile === "string" ? p.sessionFile : null;
     this.state.busy = Boolean(p.busy);
     this.slash = { ide: p.ide === true, pinevim: p.pinevim === true };
+    // Additive telemetry (v1.1): a malformed line simply means "no telemetry";
+    // the controller falls back to the busy bit for the status line.
+    this.telemetry =
+      typeof p.telemetry === "string" ? parseTelemetryLine(p.telemetry) : null;
+    // Additive timeline (v1.2): parse only after the protocol validator has
+    // bounded the string; malformed entries are dropped, not rendered.
+    this.timeline =
+      typeof p.timeline === "string" ? parseTimeline(p.timeline) : [];
   }
   intent(intent: Intent): Promise<Record<string, unknown>> {
     return this.enqueue(() => this.dispatch(intent));
@@ -294,11 +379,40 @@ export class AppController {
     try {
       await this.reconcile(intent === "reconcile");
       if (this.stopped) return {};
-      if (intent === "status") return { message: this.status() };
-      if (intent === "help") {
-        const message = `${this.config.prefix} then i IDE, c chat, a hide/show, Tab focus, arrows width, r retry, q quit, ? help; double prefix sends literal. /ide close hides a running editor; quit Neovim normally before PineVim quit.`;
-        await this.tmux.notify(message);
-        return { message };
+      if (intent === "timeline") {
+        await this.showPanel("timeline");
+        return { message: "PineVim session timeline shown in a popup." };
+      }
+      // Tier 2 #5: cross-session insights from the durable run index.
+      // A missing/unavailable index degrades to an explanatory popup.
+      if (intent === "insights") {
+        await this.showPanel("insights");
+        return { message: "PineVim insights shown in a popup." };
+      }
+      if (intent === "search") {
+        // The slash command carries the query text in the reply message;
+        // controller-side, search opens the insights panel is not useful.
+        // Instead the in-pane /pinevim search (local command) does the real
+        // work; this intent exists for menu/helper parity and says so.
+        await this.tmux.notifyBranded(
+          "Use /pinevim search <query> in the agent pane.",
+          "info",
+        );
+        return {
+          message: "Search runs from the agent pane: /pinevim search <query>.",
+        };
+      }
+      if (intent === "status" || intent === "help") {
+        // Panels replace the legacy one-line help/status toasts.
+        // The intent still returns the legacy message so slash replies keep
+        // carrying collision/recovery text that tests and users rely on.
+        await this.showPanel(intent === "help" ? "help" : "status");
+        return {
+          message:
+            intent === "help"
+              ? "PineVim keys shown in a popup."
+              : this.status(),
+        };
       }
       if (intent === "quit") {
         await this.quit(false);
@@ -330,7 +444,22 @@ export class AppController {
             "IDENTITY",
             "An untracked pane exists in the workspace window, possibly from an interrupted editor creation. Inspect it before opening another editor; existing processes are preserved.",
           );
-        const argv = await editorCommand(this.config.nvim);
+        const argv = await editorCommand(
+          this.config.nvim,
+          this.metadata.runtime,
+        );
+        await this.tmux.command(
+          "set-environment",
+          "-g",
+          "PINEVIM_THEME_DIR",
+          themeDirectory(),
+        );
+        await this.tmux.command(
+          "set-environment",
+          "-g",
+          "PINEVIM_UI_THEME",
+          this.config.ui.theme,
+        );
         const target = this.state.agent?.pane;
         if (!target)
           throw new PineError("AGENT", "No agent pane; retry Pi first.");
@@ -367,6 +496,7 @@ export class AppController {
       this.state.pending = null;
       await this.persist();
       await this.renderStatus();
+      await this.pushView();
       await this.logger.write({
         event: "intent",
         operation: op,
@@ -376,10 +506,14 @@ export class AppController {
     } catch (e) {
       this.tmux.deadline = Infinity;
       this.state.pending = null;
+      // A queued job that observes a stopped controller must not write: the
+      // shutdown path may have already unlinked the metadata (clean final-pane
+      // exit), and persisting here would resurrect it behind a dead workspace.
+      if (this.stopped) throw e;
       await this.reconcile(false).catch(() => {});
       await this.apply(this.state).catch(() => {});
       await this.persist().catch(() => {});
-      await this.tmux.notify(safeError(e)).catch(() => {});
+      await this.tmux.notify(userFacing(e), "error").catch(() => {});
       await this.logger
         .write({
           event: "failure",
@@ -404,9 +538,7 @@ export class AppController {
       !this.state.editor.alive &&
       (this.state.editor.signal || this.state.editor.exitCode)
     )
-      await this.tmux.notify(
-        `Editor exited (${this.state.editor.signal ?? this.state.editor.exitCode}). Pi is preserved; /ide starts a new editor.`,
-      );
+      await this.tmux.notifyBranded(recoveryCopy("EDITOR"), "warning");
     const geometry = await this.tmux.dimensions();
     const resized =
       geometry &&
@@ -522,29 +654,143 @@ export class AppController {
   }
   private async renderStatus(): Promise<void> {
     const s = this.state;
-    const mode = {
-      CHAT_ONLY: "CHAT",
-      IDE_WITH_AGENT: "IDE",
-      IDE_FOCUS: "FOCUS",
-    }[s.mode];
-    const agent = !s.agent?.alive
-      ? "Pi dead"
-      : !s.bridge
-        ? "disconnected"
-        : s.busy
-          ? "running"
-          : "idle";
-    const hint = tooSmall(s.geometry)
-      ? "resize 60x16"
-      : s.mode === "CHAT_ONLY" && s.editor?.alive
-        ? "editor running, hidden"
-        : s.compact && s.mode === "IDE_WITH_AGENT"
-          ? "Tab switches"
-          : "";
-    const text = `${basename(this.metadata.display).slice(0, 16)} | ${mode} ${s.focus} ${agent} | ${this.config.prefix} ?${hint ? " | " + hint : ""}`;
-    if (text !== this.lastStatus) {
-      await this.tmux.status(text);
-      this.lastStatus = text;
+    const palette = paletteForStatus(
+      this.config.ui.theme,
+      this.config.ui.glyphs === "ascii",
+    );
+    const styled = statusOptionValue(
+      {
+        state: s,
+        workspace: this.metadata.display,
+        prefix: this.config.prefix,
+        telemetry: s.bridge ? this.telemetry : null,
+        ascii: this.config.ui.glyphs === "ascii",
+        theme: this.config.ui.theme,
+      },
+      true,
+      palette,
+    );
+    if (styled !== this.lastStatus) {
+      await this.tmux.status(styled);
+      this.lastStatus = styled;
+    }
+  }
+
+  /** Environment flags for the Pi child: UI config + IDE view marker. */
+  private uiEnvironment(): Record<string, string> {
+    const env: Record<string, string> = {
+      PINEVIM_UI_PREFIX: this.config.prefix,
+      PINEVIM_UI: this.config.ui.enabled ? "1" : "0",
+      PINEVIM_UI_MOTION: this.config.ui.motion,
+      PINEVIM_UI_GLYPHS: this.config.ui.glyphs,
+      PINEVIM_UI_THEME: this.config.ui.theme,
+      PINEVIM_THEME_DIR: themeDirectory(),
+      ...(this.welcome ? { PINEVIM_WELCOME: "1" } : {}),
+      // Spawn-time view snapshot for the in-pane header (resumed workspaces
+      // start in their persisted mode); live updates arrive via intents.
+      PINEVIM_IDE: this.state.mode === "CHAT_ONLY" ? "0" : "1",
+      // Tier 2 #4/#6: durable state dir for the run index, plus the session
+      // cost ceiling (USD). Unset budget keys stay absent => disabled.
+      PINEVIM_STATE_DIR: this.store.directory,
+      ...(this.config.ui.budget?.warnAt !== undefined
+        ? { PINEVIM_BUDGET_WARN: String(this.config.ui.budget.warnAt) }
+        : {}),
+      ...(this.config.ui.budget?.stopAt !== undefined
+        ? { PINEVIM_BUDGET_STOP: String(this.config.ui.budget.stopAt) }
+        : {}),
+    };
+    return env;
+  }
+
+  /** Tell the Pi frame which view is showing. The header must not guess. */
+  private async pushView(): Promise<void> {
+    const bridge = this.bridge;
+    if (!bridge || bridge.closed) return;
+    const mode = this.state.mode === "CHAT_ONLY" ? "CHAT" : "IDE";
+    try {
+      await bridge.request(
+        "view",
+        { mode, focus: this.state.focus },
+        this.state.generation,
+        this.state.epoch,
+      );
+    } catch {
+      /* the next status report still carries layout through the strip */
+    }
+  }
+
+  /** Show a help/status popup; falls back to a plain toast on failure. */
+  private async showPanel(
+    kind: "help" | "status" | "timeline" | "insights",
+  ): Promise<void> {
+    const ascii = this.config.ui.glyphs === "ascii";
+    try {
+      if (kind === "insights") {
+        const snapshot = readInsights(this.store.directory, 30);
+        await this.tmux.popup(
+          insightsPanelLines(
+            {
+              prefix: this.config.prefix,
+              snapshot,
+              days: 30,
+            },
+            ascii,
+          ),
+          70,
+          process.execPath,
+          helper,
+        );
+      } else if (kind === "timeline") {
+        await this.tmux.popup(
+          timelinePanelLines(
+            {
+              prefix: this.config.prefix,
+              busyNow: this.state.busy,
+              history: this.timeline,
+            },
+            ascii,
+          ),
+          70,
+          process.execPath,
+          helper,
+        );
+      } else if (kind === "help") {
+        await this.tmux.popup(
+          helpPanelLines(this.config.prefix, ascii),
+          70,
+          process.execPath,
+          helper,
+        );
+      } else {
+        const facts = {
+          workspace: this.metadata.display,
+          session: this.state.sessionId,
+          bridge: this.state.bridge,
+          slash: this.slash,
+          versions: this.metadata.versions,
+          editorNote:
+            this.state.editor && !this.state.editor.alive
+              ? recoveryCopy("EDITOR")
+              : null,
+          prefix: this.config.prefix,
+          telemetry: this.state.bridge ? this.telemetry : null,
+          themes: (this.themesCopied ? "copied" : "not copied") as
+            "copied" | "not copied",
+        };
+        await this.tmux.popup(
+          statusPanelLines(this.state, facts, ascii),
+          70,
+          process.execPath,
+          helper,
+        );
+      }
+    } catch {
+      // Popup unavailable (older tmux, no client): keep the legacy toast path.
+      const legacy =
+        kind === "help"
+          ? `${this.config.prefix} then i IDE, c chat, a hide/show, Tab focus, arrows width, r retry, q quit, ? help`
+          : this.status();
+      await this.tmux.notifyBranded(legacy, "info");
     }
   }
   private async persist(): Promise<void> {
@@ -552,7 +798,58 @@ export class AppController {
     this.metadata.updated = Date.now();
     await this.store.save(this.metadata);
   }
+  /** Execute the action a confirmation was guarding (H-04 policy path). */
+  private async runConfirmed(action: "quit" | "retry"): Promise<void> {
+    if (action === "retry") await this.retry();
+    else await this.quit(true);
+  }
+
   private async confirm(action: "quit" | "retry"): Promise<void> {
+    const policy = this.config.ui.confirm[action];
+    if (policy === "never") {
+      await this.runConfirmed(action);
+      return;
+    }
+    if (policy === "always") {
+      // Two-stroke confirmation: the first attempt arms a short window and
+      // refuses; repeating the action inside the window proceeds. This is
+      // the deliberate headless alternative to the tmux confirm prompt.
+      const pending = this.confirmPending;
+      if (
+        pending &&
+        pending.action === action &&
+        pending.expires >= Date.now()
+      ) {
+        this.confirmPending = null;
+        await this.runConfirmed(action);
+        return;
+      }
+      this.confirmPending = {
+        nonce: randomUUID(),
+        action,
+        expires: Date.now() + 30000,
+      };
+      throw new PineError(
+        "CONFIRM",
+        action === "quit"
+          ? 'Repeat the quit to confirm; active Pi work will be cancelled (ui.confirm.quit is "always").'
+          : 'Repeat the recovery to confirm; a replacement Pi takes over the last session (ui.confirm.retry is "always").',
+      );
+    }
+    // policy === "ask": prompt only when a client can actually answer it.
+    let attached: boolean;
+    try {
+      attached = (await this.tmux.dimensions()) !== null;
+    } catch {
+      attached = false;
+    }
+    if (!attached)
+      throw new PineError(
+        "CONFIRM",
+        action === "quit"
+          ? 'Quit confirmation needs an attached tmux client. Confirm by repeating the quit (set ui.confirm.quit to "always"), allow unattended quits ("never"), or quit Pi normally.'
+          : 'Recovery confirmation needs an attached tmux client. Confirm by repeating the recovery (set ui.confirm.retry to "always") or allow unattended recovery ("never").',
+      );
     const nonce = randomUUID();
     this.confirmPending = { nonce, action, expires: Date.now() + 30000 };
     await this.tmux.confirm(
@@ -572,8 +869,9 @@ export class AppController {
       await this.apply({ ...this.state, mode: "IDE_FOCUS", focus: "editor" });
       await this.persist();
       await this.renderStatus();
-      await this.tmux.notify(
+      await this.tmux.notifyBranded(
         "Quit Neovim with :qa or :wqa, then repeat PineVim quit. Modified buffers remain protected.",
+        "warning",
       );
       return;
     }
@@ -616,15 +914,16 @@ export class AppController {
             if (this.state.lifecycle === "stopping") {
               this.state.lifecycle = "running";
               await this.persist();
-              await this.tmux.notify(
+              await this.tmux.notifyBranded(
                 "Pi shutdown timed out; processes preserved. Wait for Pi to settle or quit it normally.",
+                "warning",
               );
             }
           }).catch(() => {});
         }, 10000);
       })
         .catch((e) => {
-          void this.tmux.notify(safeError(e)).catch(() => {});
+          void this.tmux.notify(userFacing(e), "error").catch(() => {});
         })
         .finally(() => {
           this.quitPending = false;
