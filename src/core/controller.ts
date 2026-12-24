@@ -110,10 +110,7 @@ export class AppController {
     readonly piPath: string,
   ) {
     this.state = metadata.state;
-    this.view = new ViewController(
-      tmux,
-      fileURLToPath(new URL("../control/helper.js", import.meta.url)),
-    );
+    this.view = new ViewController(tmux, helper);
     this.server = new ControlServer(
       metadata.runtime,
       this.state.epoch,

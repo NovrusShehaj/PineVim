@@ -21,7 +21,7 @@ import type { Metadata } from "../persistence.js";
 
 /**
  * Presentation slice of the controller: everything that renders the UI for the
- * user (status line, popups, Pi child environment, view push) but owns no
+ * user (status line, popups, Pi child environment) but owns no
  * lifecycle state of its own beyond a render cache and the facts it is handed.
  *
  * Extracted from controller.ts unchanged. The controller still owns lifecycle
