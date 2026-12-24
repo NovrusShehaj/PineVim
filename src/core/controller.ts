@@ -5,20 +5,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Tmux, type Pane } from "../adapters/tmux/client.js";
 import { Coalescer } from "../adapters/tmux/events.js";
-import {
-  statusOptionValue,
-  paletteForStatus,
-  type AgentTelemetry,
-} from "../adapters/tmux/statusline.js";
-import {
-  helpPanelLines,
-  insightsPanelLines,
-  statusPanelLines,
-  timelinePanelLines,
-} from "../adapters/tmux/panels.js";
+import type { AgentTelemetry } from "../adapters/tmux/statusline.js";
 import { parseTelemetryLine } from "../piui/lifecycle.js";
 import type { TimelineEntry } from "../piui/runs.js";
-import { readInsights } from "../piui/run-store.js";
+import { ViewController, type ViewFacts } from "./view-state.js";
 
 /**
  * Parse the bridge's bounded timeline payload (validated by the protocol
@@ -61,14 +51,8 @@ import { Store, type Metadata } from "../persistence.js";
 import { type Config } from "../config.js";
 import { editorCommand } from "../editor.js";
 import { themeDirectory } from "../piui/theme.js";
-import {
-  Logger,
-  PineError,
-  userFacing,
-  recoveryCopy,
-  plain,
-} from "../diagnostics.js";
-import { agentWidth, tooSmall } from "./layout.js";
+import { Logger, PineError, userFacing, recoveryCopy } from "../diagnostics.js";
+import { agentWidth } from "./layout.js";
 import {
   initialState,
   reconcileChildren,
@@ -108,8 +92,8 @@ export class AppController {
   private lastLayout = "";
   private lastPolicy = "";
   private quitPending = false;
-  private lastStatus = "";
   private stopped = false;
+  private readonly view: ViewController;
   private slash = { ide: false, pinevim: false };
   /** Decoded bridge telemetry; null when the bridge is down. */
   private telemetry: AgentTelemetry | null = null;
@@ -126,6 +110,7 @@ export class AppController {
     readonly piPath: string,
   ) {
     this.state = metadata.state;
+    this.view = new ViewController(tmux, helper);
     this.server = new ControlServer(
       metadata.runtime,
       this.state.epoch,
@@ -621,85 +606,30 @@ export class AppController {
     }
     this.state = next;
   }
+  /** Snapshot of everything the view layer needs, built from live state. */
+  private get viewFacts(): ViewFacts {
+    return {
+      state: this.state,
+      metadata: this.metadata,
+      config: this.config,
+      telemetry: this.telemetry,
+      timeline: this.timeline,
+      slash: this.slash,
+      themesCopied: this.themesCopied,
+      welcome: this.welcome,
+      storeDirectory: this.store.directory,
+    };
+  }
   private status(): string {
-    const agent = !this.state.agent?.alive
-      ? "agent unavailable; prefix r retry"
-      : !this.state.bridge
-        ? "bridge disconnected; --resume"
-        : this.state.busy
-          ? "agent running"
-          : "agent waiting";
-    const hidden =
-      this.state.mode === "CHAT_ONLY" && this.state.editor?.alive
-        ? " | editor running, hidden"
-        : "";
-    const warning = tooSmall(this.state.geometry)
-      ? " | resize to 60x16"
-      : this.state.compact && this.state.mode === "IDE_WITH_AGENT"
-        ? " | compact: prefix Tab switches"
-        : "";
-    const collision =
-      this.state.bridge && !this.slash.pinevim
-        ? " | /pinevim collision"
-        : this.state.bridge && !this.slash.ide
-          ? " | /ide collision"
-          : "";
-    const editor = this.state.editor?.alive
-      ? "editor alive"
-      : `editor exited ${this.state.editor?.signal ?? this.state.editor?.exitCode ?? "not started"}`;
-    return plain(
-      `${this.metadata.display.slice(0, 100)} | ${this.state.mode} | ${this.state.focus} | ${agent}${hidden}${warning}${collision} | ${editor} | PineVim 0.1.0; Pi ${this.metadata.versions.pi}; ${this.metadata.versions.tmux}; Node ${this.metadata.versions.node} | ${this.config.prefix} ? help`,
-      500,
-    );
+    return this.view.status(this.viewFacts);
   }
   private async renderStatus(): Promise<void> {
-    const s = this.state;
-    const palette = paletteForStatus(
-      this.config.ui.theme,
-      this.config.ui.glyphs === "ascii",
-    );
-    const styled = statusOptionValue(
-      {
-        state: s,
-        workspace: this.metadata.display,
-        prefix: this.config.prefix,
-        telemetry: s.bridge ? this.telemetry : null,
-        ascii: this.config.ui.glyphs === "ascii",
-        theme: this.config.ui.theme,
-      },
-      true,
-      palette,
-    );
-    if (styled !== this.lastStatus) {
-      await this.tmux.status(styled);
-      this.lastStatus = styled;
-    }
+    await this.view.renderStatus(this.viewFacts);
   }
 
   /** Environment flags for the Pi child: UI config + IDE view marker. */
   private uiEnvironment(): Record<string, string> {
-    const env: Record<string, string> = {
-      PINEVIM_UI_PREFIX: this.config.prefix,
-      PINEVIM_UI: this.config.ui.enabled ? "1" : "0",
-      PINEVIM_UI_MOTION: this.config.ui.motion,
-      PINEVIM_UI_GLYPHS: this.config.ui.glyphs,
-      PINEVIM_UI_THEME: this.config.ui.theme,
-      PINEVIM_THEME_DIR: themeDirectory(),
-      ...(this.welcome ? { PINEVIM_WELCOME: "1" } : {}),
-      // Spawn-time view snapshot for the in-pane header (resumed workspaces
-      // start in their persisted mode); live updates arrive via intents.
-      PINEVIM_IDE: this.state.mode === "CHAT_ONLY" ? "0" : "1",
-      // Tier 2 #4/#6: durable state dir for the run index, plus the session
-      // cost ceiling (USD). Unset budget keys stay absent => disabled.
-      PINEVIM_STATE_DIR: this.store.directory,
-      ...(this.config.ui.budget?.warnAt !== undefined
-        ? { PINEVIM_BUDGET_WARN: String(this.config.ui.budget.warnAt) }
-        : {}),
-      ...(this.config.ui.budget?.stopAt !== undefined
-        ? { PINEVIM_BUDGET_STOP: String(this.config.ui.budget.stopAt) }
-        : {}),
-    };
-    return env;
+    return this.view.uiEnvironment(this.viewFacts);
   }
 
   /** Tell the Pi frame which view is showing. The header must not guess. */
@@ -723,75 +653,7 @@ export class AppController {
   private async showPanel(
     kind: "help" | "status" | "timeline" | "insights",
   ): Promise<void> {
-    const ascii = this.config.ui.glyphs === "ascii";
-    try {
-      if (kind === "insights") {
-        const snapshot = readInsights(this.store.directory, 30);
-        await this.tmux.popup(
-          insightsPanelLines(
-            {
-              prefix: this.config.prefix,
-              snapshot,
-              days: 30,
-            },
-            ascii,
-          ),
-          70,
-          process.execPath,
-          helper,
-        );
-      } else if (kind === "timeline") {
-        await this.tmux.popup(
-          timelinePanelLines(
-            {
-              prefix: this.config.prefix,
-              busyNow: this.state.busy,
-              history: this.timeline,
-            },
-            ascii,
-          ),
-          70,
-          process.execPath,
-          helper,
-        );
-      } else if (kind === "help") {
-        await this.tmux.popup(
-          helpPanelLines(this.config.prefix, ascii),
-          70,
-          process.execPath,
-          helper,
-        );
-      } else {
-        const facts = {
-          workspace: this.metadata.display,
-          session: this.state.sessionId,
-          bridge: this.state.bridge,
-          slash: this.slash,
-          versions: this.metadata.versions,
-          editorNote:
-            this.state.editor && !this.state.editor.alive
-              ? recoveryCopy("EDITOR")
-              : null,
-          prefix: this.config.prefix,
-          telemetry: this.state.bridge ? this.telemetry : null,
-          themes: (this.themesCopied ? "copied" : "not copied") as
-            "copied" | "not copied",
-        };
-        await this.tmux.popup(
-          statusPanelLines(this.state, facts, ascii),
-          70,
-          process.execPath,
-          helper,
-        );
-      }
-    } catch {
-      // Popup unavailable (older tmux, no client): keep the legacy toast path.
-      const legacy =
-        kind === "help"
-          ? `${this.config.prefix} then i IDE, c chat, a hide/show, Tab focus, arrows width, r retry, q quit, ? help`
-          : this.status();
-      await this.tmux.notifyBranded(legacy, "info");
-    }
+    await this.view.showPanel(kind, this.viewFacts);
   }
   private async persist(): Promise<void> {
     this.metadata.state = this.state;
