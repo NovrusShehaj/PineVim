@@ -25,7 +25,7 @@
  */
 import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { themeDirectory } from "../piui/theme.js";
 
@@ -42,11 +42,14 @@ const PI_PACKAGE = join(
 export async function piAgentDir(): Promise<string> {
   const env = process.env.PI_CODING_AGENT_DIR;
   if (env) {
-    return env.startsWith("~/")
-      ? join(homedir(), env.slice(2))
-      : env === "~"
-        ? homedir()
-        : env;
+    // Expand a leading "~" for either separator: on Windows a
+    // "~\dir" value would otherwise stay relative and resolve against
+    // the process cwd instead of the home directory.
+    if (env === "~") return homedir();
+    if (env.startsWith("~/") || env.startsWith("~" + sep)) {
+      return join(homedir(), env.slice(2));
+    }
+    return env;
   }
   let configDir = ".pi";
   try {

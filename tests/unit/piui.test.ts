@@ -77,7 +77,7 @@ import {
   TURN_SUMMARY_TYPE,
 } from "../../src/piui/renderers/turnSummary.js";
 import { readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
   toolStateGlyph,
   toolStateRole,
@@ -532,7 +532,8 @@ describe("theme assets", () => {
   it("every theme json file on disk is registered", () => {
     // copy-themes copies by extension, so a stray unregistered file would
     // ship to Pi's discovery path without being selectable by name.
-    const dir = themePaths()[0]!.replace(/\/[^/]+$/, "");
+    // themePaths joins with path.sep; dirname is separator-agnostic.
+    const dir = dirname(themePaths()[0]!);
     const onDisk = readdirSync(dir)
       .filter((f) => f.endsWith(".json"))
       .map((f) => f.replace(/\.json$/, ""));

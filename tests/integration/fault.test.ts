@@ -6,12 +6,13 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { AppController } from "../../src/core/controller.js";
 import { connect, identity } from "../../src/control/client.js";
-import { harness, until } from "./harness.js";
+import { guard, harness, until } from "./harness.js";
 
 test(
   "Pi killed while streaming is detected and leaves state and session record intact",
   { timeout: 90000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(120, 30, true);
     const records = async () =>
       readFile(join(h.root, "provider-events"), "utf8").then(
@@ -50,7 +51,8 @@ test(
 test(
   "Pi killed mid-run: resume reclaims the workspace and preserves the live editor",
   { timeout: 90000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(120, 30, true);
     try {
       await h.controller.intent("ide.open");
@@ -98,7 +100,8 @@ test(
 test(
   "editor killed mid-switch between views keeps Pi alive and reopens a replacement",
   { timeout: 60000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     try {
       const pid = h.controller.state.agent!.pid;
@@ -136,7 +139,8 @@ test(
 test(
   "control IPC flood of 500 resize events is absorbed without wedging intents",
   { timeout: 60000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness();
     let peer;
     try {
@@ -166,7 +170,8 @@ test(
 test(
   "retry with a dead agent recovers Pi headless under confirm.retry never",
   { timeout: 90000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(120, 30, true);
     try {
       h.controller.config.ui.confirm.retry = "never";
@@ -201,7 +206,8 @@ test(
 test(
   "ask policy refuses headless quit and retry with actionable guidance",
   { timeout: 60000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(120, 30, true);
     try {
       // Pi alive and busy with no editor: intent quit reaches the
@@ -231,7 +237,8 @@ test(
 test(
   "always policy completes a busy quit on the second attempt inside the window",
   { timeout: 90000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(120, 30, true);
     try {
       h.controller.config.ui.confirm.quit = "always";
@@ -251,7 +258,8 @@ test(
 test(
   "interrupted controller leaves a dead-owner lock; resume reclaims it and recovers Pi",
   { timeout: 90000 },
-  async () => {
+  async (t) => {
+    await guard(t, "nvim", "tmux");
     const h = await harness(120, 30);
     try {
       const piPid = h.controller.state.agent!.pid;
