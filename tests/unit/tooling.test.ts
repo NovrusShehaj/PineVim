@@ -88,7 +88,8 @@ describe("doctor report", () => {
     const a = stateDirectoryFor("/tmp/one");
     assert.equal(a, stateDirectoryFor("/tmp/one"));
     assert.notEqual(a, stateDirectoryFor("/tmp/two"));
-    assert.match(a, /pinevim\/[0-9a-f]{24}$/);
+    // stateDirectoryFor joins with path.sep; accept either separator.
+    assert.match(a, /pinevim[\\/][0-9a-f]{24}$/);
   });
 });
 
