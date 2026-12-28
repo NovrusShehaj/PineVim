@@ -71,9 +71,11 @@ test(
       peer.socket.write("x".repeat(16385));
       await until(() => peer.closed);
       // Auth rejection: 65 fresh unauthenticated hellos must all fail.
-      // Note: this tests auth, not the MAX_QUEUE bound. The server handler
-      // resolves immediately, so pending.size never reaches 64 here.
-      // The queue bound is exercised by the unit test in core.test.ts.
+      // Note: this tests auth, not a queue bound. The server handler
+      // resolves immediately, so pending.size never reaches MAX_QUEUE here.
+      // The MAX_QUEUE pending-request bound is exercised by the unit tests
+      // in tests/unit/protocol.test.ts. The 64-peer connection cap in
+      // ControlServer.listen() is not yet covered by a test.
       const p = await connect(r.runtime);
       const requests = Array.from({ length: 65 }, () =>
         p
