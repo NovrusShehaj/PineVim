@@ -198,12 +198,32 @@ recorded result.
 
 ## Known open gates at time of writing
 
-Carried from [Compatibility](Compatibility.md) — these remain unverified
-until a release record closes them:
+Recorded 2026-12-31 while finishing PR #7 (64-peer connection cap). Carried
+from [Compatibility](Compatibility.md) — a release record must still close
+the environment rows above.
 
-- Linux and SSH remain pending environment gates.
-- Physical keyboard, terminal fonts, clipboard behavior on real emulators.
+Automated evidence (does **not** tick the native-terminal or SSH boxes):
+
+- Linux `npm test` (unit + integration, real Pi 0.87.1 + tmux + Neovim)
+  passed locally on 2026-12-31. Node v24.24.0, tmux 3.5a, Neovim 0.12.4.
+  GitHub `CI` on this branch previously ran the new 64-peer cap test in
+  473 ms (`ok 18`); the job failed on a flake in `lifecycle.test.ts`:
+  `:e scratch.txt` loaded the buffer but a leftover command line (and a
+  statusline that can put `pinevim` before the filename) made `ready()`
+  time out. Opening the file now uses the paste-buffer Ex handshake,
+  polls after Enter, Escape-dismisses a leftover command line, and
+  accepts either statusline order.
+- The 64-connection IPC cap in `ControlServer.listen()` is covered by
+  `tests/integration/security.test.ts`.
+- Integration workflow macOS tmux letter-suffix gate is fixed on this
+  branch (`3.8a` no longer parses as NaN).
+
+Still open:
+
+- Linux and SSH **native-terminal** gates (Testing.md steps 1–9).
+  Automated Linux CI is not that record.
+- Physical keyboard, terminal fonts, clipboard/OSC52 on real emulators.
 - Full personal Signal/model-picker visual rendering, physical LazyVim
-  navigation, actual clipboard, Unicode glyph widths on real terminals.
+  navigation, Unicode glyph widths on real terminals.
 - Tool-card parity against Pi's built-in renderer (run ledger is the scan
   surface; `registerTool` is not used for built-in tools).

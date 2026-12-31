@@ -1,6 +1,9 @@
 # Compatibility record
 
-Release status: **not yet release-verified**. Automated fixture results do not establish physical keyboard, display, clipboard, SSH, Linux, or full personal-configuration rendering/key compatibility. A semantic personal-configuration smoke passed.
+Release status: **not yet release-verified**. Automated fixture results
+(including Linux GitHub CI and local Linux `npm test`) do not establish
+physical keyboard, display, clipboard, SSH, or full personal-configuration
+rendering/key compatibility. A semantic personal-configuration smoke passed.
 
 ## Observed dependencies
 
@@ -12,7 +15,7 @@ Release status: **not yet release-verified**. Automated fixture results do not e
 | Neovim     | 0.12.4                         | Real process tests and clean buffer-preservation test                            |
 | terminfo   | tmux-256color, screen-256color | Local infocmp checks                                                             |
 
-Node 22.19.0 is the declared minimum and was exercised alongside 26.9.0. tmux >=3.5 is required for the selected CSI-u configuration. Other Pi versions are rejected. No lower Neovim minimum is claimed. Linux and SSH are pending environment gates.
+Node 22.19.0 is the declared minimum and was exercised alongside 26.9.0. tmux >=3.5 is required for the selected CSI-u configuration. Other Pi versions are rejected. No lower Neovim minimum is claimed. Automated Linux integration runs in GitHub Actions (`CI` and `Integration` workflows) and locally; the Testing.md native Linux terminal record and the SSH path remain pending environment gates.
 
 ## Phase 0 and terminal transport
 
@@ -31,7 +34,7 @@ ADR-001 is retained: interactive Pi inside private tmux. No custom compositor, R
 
 Terminfo is probed before selecting tmux-256color; screen-256color is the fallback. PineVim does not advertise unsupported RGB features. The status strip is ASCII text plus tmux `#[fg=colourN]` attributes, not raw SGR. A no-color writer omits style tokens. Applications render their own Unicode and color. Images have no blanket passthrough guarantee.
 
-Tool-card parity against Pi's built-in renderer was not proven. PineVim does not call `registerTool` for built-in tools. The run ledger is the scan surface. Linux, SSH, and physical-key gates below remain open.
+Tool-card parity against Pi's built-in renderer was not proven. PineVim does not call `registerTool` for built-in tools. The run ledger is the scan surface. The native Linux terminal record, SSH, and physical-key gates below remain open.
 
 Mouse support is enabled. `allow-passthrough off` and `set-clipboard external` are explicit baseline choices; clipboard compatibility must be checked on each actual emulator and SSH path. The outer tmux must forward the chosen prefix and extended keys. Synthetic input tests certify byte routing, not OS function-key interception or physical key mapping.
 
