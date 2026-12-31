@@ -2,7 +2,7 @@
 
 PineVim runs interactive Pi and your normal Neovim inside a private tmux workspace. Pi owns chat, models, authentication, tools, extensions, and conversation history. Neovim owns its configuration, plugins, buffers, undo, and terminal jobs. PineVim controls layout, lifecycle, and recovery.
 
-**Status: implemented locally; release validation is still in progress.** See [Compatibility](Docs/Compatibility.md) and the [requirement evidence](Docs/Implementation-Evidence.md) for tested behavior and outstanding gates. This is not a production-readiness claim.
+**Status: implemented locally; release validation is still in progress.** See [Compatibility](Docs/Compatibility.md), the [requirement evidence](Docs/Implementation-Evidence.md), and [dev-dependency overrides](Docs/Dev-Dependency-Overrides.md) for tested behavior, outstanding gates, and why transitive packages are pinned. This is not a production-readiness claim.
 
 ## Requirements and installation
 

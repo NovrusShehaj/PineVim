@@ -24,8 +24,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "copy:themes": "node scripts/copy-themes.mjs dist/piui/themes && node scripts/copy-themes.mjs build/src/piui/themes",
     "lint": "eslint src tests --max-warnings 0",
-    "format": "prettier --write src tests scripts/**/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md README.md",
-    "format:check": "prettier --check src tests scripts/**/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md README.md",
+    "format": "prettier --write src tests scripts/**/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md Docs/Dev-Dependency-Overrides.md README.md",
+    "format:check": "prettier --check src tests scripts/**/*.mjs package.json tsconfig*.json eslint.config.js Docs/Compatibility.md Docs/Testing.md Docs/Release-Checklist.md Docs/Implementation-Evidence.md Docs/Dev-Dependency-Overrides.md README.md",
     "snapshots:update": "npm run build && node scripts/update-header-snapshots.mjs",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test --test-concurrency=1 build/tests/unit/*.test.js build/tests/integration/*.test.js",
     "test:unit": "npm run copy:themes && tsc -p tsconfig.test.json && node --test build/tests/unit/*.test.js",
@@ -45,5 +45,13 @@
     "prettier": "3.9.8",
     "typescript": "6.0.3",
     "typescript-eslint": "8.70.1"
+  },
+  "overrides": {
+    "brace-expansion": "5.1.6",
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.31",
+    "semver": "7.8.6",
+    "undici": "8.14.1",
+    "ws": "8.23.4"
   }
 }
