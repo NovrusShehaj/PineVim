@@ -18,23 +18,26 @@ import { guard, harness, until } from "./harness.js";
  * "Test condition deadline exceeded" flake.
  *
  * The fix is a handshake at each stage, not a sleep:
- * - `ready()`: wait until the statusline positively shows the PineVim
- *   segment pair (`scratch.txt` … `pinevim`, absent from netrw's own line)
- *   with no open `:e` command line.
- * - `ex()`: Ex text is delivered atomically via tmux set-buffer +
- *   paste-buffer (long `send-keys -l` races nvim's input handling under
- *   csi-u key format), and each command is verified with an idempotent
- *   `effect` probe and retried behind a fresh Escape, so one swallowed
- *   keystroke can no longer poison the whole run.
+ * - `openFile()` / `ex()`: Ex text is delivered atomically via tmux
+ *   set-buffer + paste-buffer (long `send-keys -l` races nvim's input
+ *   handling under csi-u key format), and each command is verified with
+ *   an idempotent `effect` probe and retried behind a fresh Escape, so
+ *   one swallowed keystroke can no longer poison the whole run.
+ * - File-loaded is a statusline pair (`scratch.txt` and `pinevim` on
+ *   one line, either order) with no leftover `:e` command line. Opening
+ *   scratch.txt used to go through `send-keys -l` + `ready()`; CI on
+ *   PR #7 timed that out while the 64-peer test itself passed. Retries
+ *   must poll after Enter and Escape-dismiss a leftover command line,
+ *   or they re-open `:e` on a buffer that already loaded.
  */
 function makeEditorKeys(
   tmux: { command: (...argv: string[]) => Promise<string> },
   pane: string,
 ): {
-  ready: () => Promise<void>;
   type: (text: string) => Promise<void>;
   key: (key: string) => Promise<void>;
   ex: (command: string, effect: () => Promise<boolean>) => Promise<void>;
+  openFile: (path: string) => Promise<void>;
 } {
   const capture = (): Promise<string> =>
     tmux.command("capture-pane", "-p", "-t", pane);
@@ -49,25 +52,41 @@ function makeEditorKeys(
    * the loaded (empty) file, so the netrw-era marker `scratch.txt 0,0-1`
    * can never distinguish buffers — the old `!includes(...)` condition was
    * unsatisfiable once the file loaded and always timed out. Detection is
-   * positive instead: the statusline must show the PineVim segment pair
-   * (`scratch.txt` + `pinevim`, absent from netrw's own line), and no open
-   * command line (`:e scratch.txt` rendered alone) may remain.
+   * positive instead: one captured line must contain both `scratch.txt`
+   * and `pinevim`. Theme-script *appends* the wordmark after nvim's
+   * default `%f` (`scratch.txt … pinevim`); chrome `setup()` can rebuild
+   * the statusline as `pinevim … scratch.txt`. Either order is the file
+   * buffer. Netrw keeps the filename on the listing line and the wordmark
+   * on the statusline, so they must share a line. No open `:e` command
+   * line may remain.
    */
   const bufferShown = async (): Promise<boolean> =>
     capture().then(
-      (f) =>
-        /scratch\.txt[^\n]*pinevim/.test(f) &&
-        !/(^|\n):e scratch\.txt(\n|$)/.test(f),
+      (f) => {
+        const pair =
+          /scratch\.txt[^\n]*pinevim/.test(f) ||
+          /pinevim[^\n]*scratch\.txt/.test(f);
+        return pair && !/(^|\n):e scratch\.txt(\n|$)/.test(f);
+      },
       () => false,
     );
-  const ready = (): Promise<void> =>
-    until(bufferShown, 10000).then(() => undefined);
   /**
    * Run one Ex command and wait for `effect`. Delivery is atomic (buffer
    * paste), retried up to five times behind a fresh Escape so one swallowed
    * keystroke cannot derail the run. `effect` must be idempotent —
    * writefile, `:w`, and `:qa` all are.
    */
+  const settled = async (
+    effect: () => Promise<boolean>,
+    ms: number,
+  ): Promise<boolean> => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await effect()) return true;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return false;
+  };
   const ex = async (
     command: string,
     effect: () => Promise<boolean>,
@@ -84,12 +103,28 @@ function makeEditorKeys(
         () => undefined,
       );
       await key("Enter");
-      if (await effect()) return;
-      await new Promise((r) => setTimeout(r, 150));
+      // Poll before the next retry: a swallowed Enter leaves `:e` on the
+      // command line, and immediately retrying types another `:` on top
+      // of a buffer that already loaded.
+      if (await settled(effect, 1000)) return;
     }
+    // Dismiss a leftover command line from the last attempt, then wait.
+    await key("Escape");
     await until(effect);
   };
-  return { ready, type, key, ex };
+  const openFile = async (path: string): Promise<void> => {
+    try {
+      await ex(`e ${path}`, bufferShown);
+    } catch (e) {
+      const dump = await capture().catch(() => "");
+      const message = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `Failed to open ${path}: ${message}\n--- pane ---\n${dump}\n---`,
+        { cause: e },
+      );
+    }
+  };
+  return { type, key, ex, openFile };
 }
 
 test(
@@ -117,9 +152,7 @@ test(
       // continuity assertions below need a writable file buffer.
       await writeFile(join(h.workspace, "scratch.txt"), "");
       const keys = makeEditorKeys(h.tmux, editor.pane);
-      await keys.type(":e scratch.txt");
-      await keys.key("Enter");
-      await keys.ready();
+      await keys.openFile("scratch.txt");
       await keys.type("iUNSAVED PINEVIM");
       await keys.key("Escape");
       const editorSnapshot = async (name: string) => {
@@ -199,10 +232,9 @@ test(
         ),
       );
       // `:qa` closes the editor; the controller reconciles to CHAT_ONLY when
-      // the editor child dies.
-      await keys.type(":qa");
-      await keys.key("Enter");
-      await until(async () => {
+      // the editor child dies. Same paste-buffer handshake as the other Ex
+      // commands — send-keys -l of `:qa` is the same CSI-u race.
+      await keys.ex("qa", async () => {
         await h.controller.intent("reconcile");
         return h.controller.state.mode === "CHAT_ONLY";
       });

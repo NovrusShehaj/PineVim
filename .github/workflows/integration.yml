@@ -90,7 +90,10 @@ jobs:
       - name: Enforce tmux >= 3.5
         run: |
           tmux -V
-          ACTUAL="$(tmux -V | awk '{print $2}')"
+          # Homebrew tmux reports a letter-suffixed patch (e.g. 3.8a); strip
+          # the suffix before numeric comparison or it parses as NaN and the
+          # gate rejects every version above 3.
+          ACTUAL="$(tmux -V | awk '{print $2}' | sed -E 's/[^0-9.]$//')"
           node -e '
             const actual = process.argv[1].split(".").map(Number);
             const min = [3, 5];

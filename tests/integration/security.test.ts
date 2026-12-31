@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { createConnection, type Socket } from "node:net";
 import { Store, privateRead } from "../../src/persistence.js";
 import { ControlServer } from "../../src/control/server.js";
 import { connect, identity } from "../../src/control/client.js";
@@ -75,7 +76,7 @@ test(
       // resolves immediately, so pending.size never reaches MAX_QUEUE here.
       // The MAX_QUEUE pending-request bound is exercised by the unit tests
       // in tests/unit/protocol.test.ts. The 64-peer connection cap in
-      // ControlServer.listen() is not yet covered by a test.
+      // ControlServer.listen() is covered by its own test below.
       const p = await connect(r.runtime);
       const requests = Array.from({ length: 65 }, () =>
         p
@@ -92,6 +93,72 @@ test(
       await Promise.all(requests);
       assert.equal((await privateRead(join(r.runtime, "token"))).length, 64);
     } finally {
+      await server.close();
+      await store.release();
+      await rm(r.runtime, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+test(
+  "ControlServer destroys the 65th connection and accepts again after a slot frees",
+  { timeout: 30000 },
+  async (t) => {
+    await guard(t); // POSIX permission bits and socket semantics
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pv-cap-")));
+    const store = new Store(root, join(root, "state"));
+    await store.acquire();
+    const r = await store.runtime();
+    const server = new ControlServer(r.runtime, randomUUID(), async () => ({}));
+    await server.listen();
+    const held: Socket[] = [];
+    try {
+      // Raw sockets, not connect()/Peer: the cap counts connection attempts
+      // before any hello, so these must hold slots without authenticating.
+      // Unauthenticated peers are closed by the server after 2s, so the
+      // 64 held sockets must be opened back-to-back and asserted promptly.
+      const open = (path: string): Promise<Socket> =>
+        new Promise((resolve, reject) => {
+          const s = createConnection(path);
+          s.once("connect", () => resolve(s));
+          s.once("error", reject);
+        });
+      const sockPath = join(r.runtime, "control.sock");
+      for (let i = 0; i < 64; i++) held.push(await open(sockPath));
+      // The 65th must be destroyed immediately, before any hello.
+      const overflow = await open(sockPath);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(
+        overflow.destroyed,
+        true,
+        "the 65th connection is destroyed while 64 slots are held",
+      );
+      assert.equal(
+        held.every((s) => !s.destroyed),
+        true,
+        "all 64 held sockets survive while the overflow is rejected",
+      );
+      // Free one slot; a fresh connection must be accepted again.
+      // The server removes the closed peer asynchronously, so allow a
+      // short grace period for its "close" handling before connecting.
+      held.pop()!.destroy();
+      await new Promise((r) => setTimeout(r, 250));
+      const replacement = await open(sockPath);
+      // Give the server a moment to destroy it if it still counts the
+      // freed slot as occupied; an accepted connection must stay open.
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(
+        replacement.destroyed,
+        false,
+        "a new connection is accepted once a slot frees",
+      );
+      assert.ok(
+        held.every((s) => !s.destroyed),
+        "held sockets are unaffected by slot churn",
+      );
+      replacement.destroy();
+    } finally {
+      for (const s of held) s.destroy();
       await server.close();
       await store.release();
       await rm(r.runtime, { recursive: true, force: true });
