@@ -50,7 +50,7 @@ export class ViewController {
   private lastStatus = "";
 
   constructor(
-    private readonly tmux: Tmux,
+    private readonly tmux: Pick<Tmux, "status" | "popup" | "notifyBranded">,
     private readonly helperPath: string,
   ) {}
 
